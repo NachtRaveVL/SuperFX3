@@ -79,6 +79,21 @@ int main() {
                      sink.completed == 512,
                  "FAT12 upload chain did not complete");
     volume.set_capacity(UsbRomVolume::MAX_CAPACITY);
+    // Highest usable FAT16 entry survives both copies; unused FAT padding stays zero.
+    const uint32_t last_fat_offset = (UsbRomVolume::MAX_STAGING_PAGES + 2u) * 2u;
+    const uint32_t last_fat_sector = 1u + last_fat_offset / UsbRomVolume::BLOCK_SIZE;
+    test_require(volume.read(last_fat_sector, block.data(), block.size()), "last FAT sector unreadable");
+    put16(block.data(), last_fat_offset % UsbRomVolume::BLOCK_SIZE, 0xFFFF);
+    test_require(volume.write(last_fat_sector, block.data(), block.size()), "last FAT entry write failed");
+    block.fill(0);
+    test_require(volume.read(last_fat_sector + 32u, block.data(), block.size()) &&
+                     block[last_fat_offset % UsbRomVolume::BLOCK_SIZE] == 0xFF &&
+                     block[last_fat_offset % UsbRomVolume::BLOCK_SIZE + 1u] == 0xFF,
+                 "last usable FAT entry was not mirrored");
+    block.fill(0xA5);
+    test_require(volume.write(32, block.data(), block.size()) &&
+                     volume.read(64, block.data(), block.size()), "FAT padding access failed");
+    for (uint8_t value : block) test_require(value == 0, "unused FAT padding was retained");
     sink.begun = false;
     sink.completed = 0;
 

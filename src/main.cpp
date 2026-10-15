@@ -41,6 +41,10 @@ static_assert(std::atomic<uint8_t>::is_always_lock_free,
 static_assert(sizeof(std::atomic<uint8_t>) == sizeof(uint8_t),
               "Shared SuperFX RAM assumes one byte of storage per atomic byte.");
 
+#if SUPERFX3_AOT
+extern "C" const FxAotModule fx3_aot_module;
+#endif
+
 static SuperFx fx;
 alignas(4) static std::atomic<uint8_t> g_ram[RAM_SIZE];
 static std::atomic<bool> g_core1_ready {false};
@@ -61,7 +65,15 @@ void __not_in_flash_func(core1_main)() {
 #endif
     while (true) {
 #if SUPERFX3_AUDIO_SD
-        if (!audio_service++) {
+        if (!audio_service++
+#if SUPERFX3_AOT
+            || (fx.aot_enabled() && audio_service > 16)
+#endif
+        ) {
+#if SUPERFX3_AOT
+            // Native slices batch up to 16 instructions; keep A/V service frequent.
+            audio_service = 1;
+#endif
             fx3_audio_task();
             fx_sync_core1_service();
             fx3_video_task();
@@ -99,6 +111,10 @@ int main() {
     backend.save = qspi_save_now;
 
     fx.init(fx3_config, backend);
+#if SUPERFX3_AOT
+    if (installed.map == SnesRomMap::Fx3 || installed.map == SnesRomMap::Fx3Physical)
+        (void)fx.configure_aot(&fx3_aot_module);
+#endif
     fx_sync_init(fx, backend);
     fx3_video_init(fx3_video_sd_source(), g_ram, fx_sync_video_acquire, fx_sync_video_release);
     snes_bus_start(fx);

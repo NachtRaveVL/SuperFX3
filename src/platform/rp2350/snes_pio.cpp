@@ -323,7 +323,7 @@ bool snes_pio_sd_begin() {
         return false;
 #ifndef SUPERFX3_TEST
     if (scb_hw->vtor < SRAM_BASE || scb_hw->vtor > SRAM_END - 512u ||
-        m33_eppb_hw->nmi_mask[0] || m33_eppb_hw->nmi_mask[1])
+        eppb_hw->nmi_mask[0] || eppb_hw->nmi_mask[1])
         return false;
 #endif
     const uint32_t interrupts = save_and_disable_interrupts();

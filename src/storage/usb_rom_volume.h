@@ -64,7 +64,10 @@ private:
     uint16_t fat_entry(uint16_t cluster) const;
 
     UsbRomSink sink_;
-    uint8_t fat_[FAT_SECTORS * BLOCK_SIZE]{};
+    // Keep the advertised FAT geometry; padding entries have no data clusters.
+    static constexpr uint32_t FAT_STORAGE_SECTORS =
+        ((MAX_STAGING_PAGES + 3u) * 2u + BLOCK_SIZE - 1u) / BLOCK_SIZE;
+    uint8_t fat_[FAT_STORAGE_SECTORS * BLOCK_SIZE]{};
     uint8_t root_[ROOT_SECTORS * BLOCK_SIZE]{};
     uint8_t received_[MAX_STAGING_PAGES]{}; // Eight 512-byte sector-presence bits per page.
     uint16_t pages_[MAX_STAGING_PAGES]{};

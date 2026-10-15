@@ -92,7 +92,7 @@ private:
     uint32_t file_size_ = 0;
     uint32_t capacity_ = 0;
     SnesRomInfo installed_info_{};
-    uint32_t representative_[MAX_SOURCE_PAGES]{};
+    uint16_t representative_[MAX_SOURCE_PAGES]{}; // Physical 4 KiB page indices.
     uint8_t erased_sectors_[ParallelRomProgrammer::MAX_CAPACITY /
                             ParallelRomProgrammer::SECTOR_SIZE / 8u]{};
     uint8_t final_sectors_[ParallelRomProgrammer::MAX_CAPACITY /

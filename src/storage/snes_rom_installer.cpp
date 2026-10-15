@@ -11,6 +11,7 @@
 
 namespace {
 constexpr uint32_t INVALID_ADDRESS = 0xFFFFFFFFu;
+constexpr uint16_t INVALID_PAGE = 0xFFFFu;
 }
 
 SnesRomInstaller::SnesRomInstaller(const ParallelRomBus& bus,
@@ -71,8 +72,8 @@ bool SnesRomInstaller::begin(UsbRomFileType type) {
     memset(erased_sectors_, 0, sizeof(erased_sectors_));
     memset(final_sectors_, 0, sizeof(final_sectors_));
     memset(copier_header_, 0xFF, sizeof(copier_header_));
-    for (uint32_t& address : representative_)
-        address = INVALID_ADDRESS;
+    for (uint16_t& page : representative_)
+        page = INVALID_PAGE;
     set_busy(true);
     if (!probe()) {
         fail(SnesRomInstallStatus::UnsupportedFlash);
@@ -184,9 +185,9 @@ uint8_t SnesRomInstaller::read(uint32_t file_offset) const {
     if (source >= installed_info_.size)
         return 0xFF;
     const uint32_t page = source / PAGE_SIZE;
-    const uint32_t address = representative_[page];
-    return address == INVALID_ADDRESS ? 0xFF :
-        bus_.read(bus_.context, address + source % PAGE_SIZE);
+    const uint16_t address = representative_[page];
+    return address == INVALID_PAGE ? 0xFF :
+        bus_.read(bus_.context, static_cast<uint32_t>(address) * PAGE_SIZE + source % PAGE_SIZE);
 }
 
 uint8_t SnesRomInstaller::read_staged(uint32_t offset) const {
@@ -324,10 +325,10 @@ bool SnesRomInstaller::read_install_source(const SnesRomInfo& info, uint32_t off
         return true;
     }
 
-    const uint32_t representative = representative_[offset / PAGE_SIZE];
-    if (representative == INVALID_ADDRESS)
+    const uint16_t representative = representative_[offset / PAGE_SIZE];
+    if (representative == INVALID_PAGE)
         return false;
-    value = bus_.read(bus_.context, representative + offset % PAGE_SIZE);
+    value = bus_.read(bus_.context, static_cast<uint32_t>(representative) * PAGE_SIZE + offset % PAGE_SIZE);
     return true;
 }
 
@@ -395,7 +396,7 @@ bool SnesRomInstaller::program_sector(uint32_t address, const SnesRomInfo& info)
              alias < ParallelRomProgrammer::MAX_CAPACITY; alias += capacity_) {
             uint32_t source = 0;
             if (snes_rom_source_offset(info, alias, source))
-                representative_[source / PAGE_SIZE] = page_address;
+                representative_[source / PAGE_SIZE] = static_cast<uint16_t>(page_address / PAGE_SIZE);
         }
     }
     final_sectors_[sector >> 3] |= static_cast<uint8_t>(1u << (sector & 7u));
@@ -414,15 +415,15 @@ bool SnesRomInstaller::program_range(uint32_t begin, uint32_t end, bool descendi
 }
 
 void SnesRomInstaller::build_representatives(const SnesRomInfo& info) {
-    for (uint32_t& address : representative_)
-        address = INVALID_ADDRESS;
+    for (uint16_t& page : representative_)
+        page = INVALID_PAGE;
     for (uint32_t address = 0; address < capacity_;
          address += PAGE_SIZE) {
         for (uint32_t alias = address;
              alias < ParallelRomProgrammer::MAX_CAPACITY; alias += capacity_) {
             uint32_t source = 0;
             if (snes_rom_source_offset(info, alias, source))
-                representative_[source / PAGE_SIZE] = address;
+                representative_[source / PAGE_SIZE] = static_cast<uint16_t>(address / PAGE_SIZE);
         }
     }
 }

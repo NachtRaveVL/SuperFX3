@@ -23,18 +23,19 @@ def format_size(size: int) -> str:
     return f"{size:,} bytes ({size / 1024:.1f} KiB)"
 
 
-def static_ram_size(output: str) -> int | None:
-    for line in reversed(output.splitlines()):
+def ram_sections(output: str) -> dict[str, tuple[int, int]]:
+    sections = {}
+    for line in output.splitlines():
         fields = line.split()
-        if len(fields) < 6:
+        if len(fields) != 3 or not fields[0].startswith("."):
             continue
         try:
-            data = int(fields[1], 10)
-            bss = int(fields[2], 10)
+            size, address = int(fields[1], 0), int(fields[2], 0)
         except ValueError:
             continue
-        return data + bss
-    return None
+        if 0x20000000 <= address < 0x20000000 + RP2350_SRAM_SIZE:
+            sections[fields[0]] = size, address
+    return sections
 
 
 def main() -> int:
@@ -74,17 +75,32 @@ def main() -> int:
     except OSError as exc:
         print(f"Warning: unable to run {args.size_tool}: {exc}")
 
-    static_ram = static_ram_size(size_output)
-    if static_ram is not None:
-        remaining_ram = RP2350_SRAM_SIZE - static_ram
+    ram_ok = True
+    try:
+        sections_result = subprocess.run([args.size_tool, "-A", str(args.elf)],
+                                        check=False, text=True, capture_output=True)
+        sections = ram_sections(sections_result.stdout)
+    except OSError:
+        sections = {}
+    if sections:
+        # GNU's Berkeley summary can classify SRAM code as text and omit dummy
+        # stack sections. Count by runtime address, including stack/heap reserves.
+        reserved = sum(size for size, _ in sections.values())
+        remaining_ram = RP2350_SRAM_SIZE - reserved
+        main_end = max((address + size for size, address in sections.values()
+                        if address < 0x20080000), default=0x20000000)
+        ram_ok = remaining_ram >= 0 and main_end <= 0x20080000 and all(
+            address + size <= 0x20000000 + RP2350_SRAM_SIZE for size, address in sections.values())
         print()
-        print(f"Static data+BSS : {format_size(static_ram)}")
-        print(f"RP2350 SRAM     : {format_size(RP2350_SRAM_SIZE)}")
-        print(f"Static used     : {static_ram * 100.0 / RP2350_SRAM_SIZE:.1f}%")
-        if remaining_ram >= 0:
-            print(f"Static headroom : {format_size(remaining_ram)}")
-        else:
-            print(f"Static overflow : {format_size(-remaining_ram)}")
+        print(f"SRAM sections  : {format_size(reserved)} (includes code, heap and stacks)")
+        print(f"RP2350 SRAM    : {format_size(RP2350_SRAM_SIZE)}")
+        print(f"Main RAM margin: {format_size(0x20080000 - main_end)} beyond reserved heap")
+        if ".heap" in sections:
+            print(f"Main heap space: {format_size(0x20080000 - sections['.heap'][1])}")
+        for name, label in ((".stack_dummy", "Core 0 stack"), (".stack1_dummy", "Core 1 stack")):
+            if name in sections:
+                print(f"{label:<15}: {format_size(sections[name][0])}")
+        print(f"{bold}{green if ram_ok else red}SRAM reservation: {'PASS' if ram_ok else 'FAIL'}{reset}")
 
     actual = args.firmware.stat().st_size
     limit = FX3_FIRMWARE_SIZE
@@ -96,12 +112,13 @@ def main() -> int:
     print(f"Partition limit : {format_size(limit)}")
     print(f"Partition used  : {percent:.1f}%")
 
-    if remaining >= 0:
+    if remaining >= 0 and ram_ok:
         print(f"Headroom        : {format_size(remaining)}")
         print(f"{bold}{green}Firmware size: PASS{reset}")
         return 0
 
-    print(f"Overflow        : {format_size(-remaining)}")
+    if remaining < 0:
+        print(f"Overflow        : {format_size(-remaining)}")
     print(f"{bold}{red}Firmware size: FAIL{reset}")
     return 1
 

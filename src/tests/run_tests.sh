@@ -21,6 +21,7 @@ PICO_INCLUDES=(-Itests/sdk_stubs -I. -Ifx -Iplatform/rp2350 -Iusb)
 
 CORE_SOURCES=(
     fx/fx_core.cpp
+    fx/fx_aot.cpp
     fx/fx_decode.cpp
     fx/fx_ops_control.cpp
     fx/fx_ops_alu.cpp
@@ -244,12 +245,25 @@ build_production_stub_rev_b() {
         "${PRODUCTION_SOURCES[@]}" -o "$BUILD/superfx3_rev_b_stub_link"
 }
 
+build_production_stub_aot() {
+    printf '\x00\x01' > "$BUILD/aot_stub.bin"
+    python3 tools/gsu_aot.py binary "$BUILD/aot_stub.bin" "$BUILD/fx3_aot.c" \
+        --base 01:0000 --entry 01:0000
+    "${CC:-gcc}" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I. \
+        -c "$BUILD/fx3_aot.c" -o "$BUILD/fx3_aot.o"
+    "$CXX" "${COMMON_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
+        -DSUPERFX3_AOT=1 -DSUPERFX3_AUDIO_SD=1 -DSUPERFX3_BOARD_REVISION=2 \
+        "${PRODUCTION_SOURCES[@]}" "$BUILD/fx3_aot.o" -o "$BUILD/superfx3_aot_stub_link"
+}
+
 printf "Compiler: %s\n" "$("$CXX" --version | head -n 1)"
 
 echo
 echo "== Python/static tests =="
 run_stage "PIO static checks" python3 tests/pio_static_tests.py
 run_stage "Live SD SRAM audit checks" python3 tests/qspi_sd_sram_tests.py
+run_stage "Firmware SRAM accounting" python3 tests/firmware_size_tests.py
+run_stage "GSU-to-C AOT translator" python3 tests/aot_tests.py
 run_stage "QSPI image packer" python3 tests/packer_tests.py
 run_stage "QSPI/parallel storage separation" python3 tests/storage_separation_tests.py
 run_stage "SNES ROM bus image" python3 tests/snes_rom_image_tests.py
@@ -325,6 +339,7 @@ echo
 echo "== Full production strict stub link =="
 run_stage "CXX Rev-A production stub link" build_production_stub
 run_stage "CXX Rev-B production stub link" build_production_stub_rev_b
+run_stage "CXX Rev-B AOT production link" build_production_stub_aot
 
 echo
 status "All host/static tests" "PASS"

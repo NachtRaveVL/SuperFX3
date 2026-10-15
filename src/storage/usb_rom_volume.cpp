@@ -194,11 +194,13 @@ bool UsbRomVolume::read(uint32_t lba, uint8_t* data, size_t size) const {
         return true;
     }
     if (lba >= FAT1_START && lba < FAT1_START + FAT_SECTORS) {
-        memcpy(data, fat_ + (lba - FAT1_START) * BLOCK_SIZE, BLOCK_SIZE);
+        const uint32_t offset = (lba - FAT1_START) * BLOCK_SIZE;
+        if (offset < sizeof(fat_)) memcpy(data, fat_ + offset, BLOCK_SIZE);
         return true;
     }
     if (lba >= FAT2_START && lba < FAT2_START + FAT_SECTORS) {
-        memcpy(data, fat_ + (lba - FAT2_START) * BLOCK_SIZE, BLOCK_SIZE);
+        const uint32_t offset = (lba - FAT2_START) * BLOCK_SIZE;
+        if (offset < sizeof(fat_)) memcpy(data, fat_ + offset, BLOCK_SIZE);
         return true;
     }
     if (lba >= ROOT_START && lba < ROOT_START + ROOT_SECTORS) {
@@ -231,11 +233,13 @@ bool UsbRomVolume::write(uint32_t lba, const uint8_t* data, size_t size) {
     if (!data || size != BLOCK_SIZE || lba >= block_count_ || completion_sent_)
         return false;
     if (lba >= FAT1_START && lba < FAT1_START + FAT_SECTORS) {
-        memcpy(fat_ + (lba - FAT1_START) * BLOCK_SIZE, data, BLOCK_SIZE);
+        const uint32_t offset = (lba - FAT1_START) * BLOCK_SIZE;
+        if (offset < sizeof(fat_)) memcpy(fat_ + offset, data, BLOCK_SIZE);
         return true;
     }
     if (lba >= FAT2_START && lba < FAT2_START + FAT_SECTORS) {
-        memcpy(fat_ + (lba - FAT2_START) * BLOCK_SIZE, data, BLOCK_SIZE);
+        const uint32_t offset = (lba - FAT2_START) * BLOCK_SIZE;
+        if (offset < sizeof(fat_)) memcpy(fat_ + offset, data, BLOCK_SIZE);
         return true;
     }
     if (lba >= ROOT_START && lba < ROOT_START + ROOT_SECTORS) {

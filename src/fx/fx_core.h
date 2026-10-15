@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "fx_state.h"
+#include "fx_aot.h"
 
 #ifdef SUPERFX3_TEST
 struct TestSuperFx;
@@ -25,6 +26,9 @@ struct FxBackend {
     void (*ram_write)(void* context, uint32_t address, uint8_t value); ///< Writes CPU-visible FX SRAM.
     void (*set_irq)(void* context, bool asserted);           ///< Callback used to assert or release the GSU IRQ line.
     bool (*save)(void* context) = nullptr;                  ///< Synchronously persists SRAM; returns after XIP and core lockout are restored.
+#if SUPERFX3_AOT
+    uint32_t (*rom_generation)(void* context) = nullptr;    ///< Changes before installed ROM is modified.
+#endif
 };
 
 class SuperFx {
@@ -46,6 +50,13 @@ public:
     void run_unlimited(uint32_t instruction_budget);
     /// Executes the currently prefetched opcode and advances R15 when the instruction did not change it.
     void execute();
+
+#if SUPERFX3_AOT
+    /// Enables a matching ROM-specific module while stopped; otherwise uses the interpreter.
+    bool configure_aot(const FxAotModule* module);
+    bool aot_enabled() const;
+    void set_aot_yield(bool (*yield)(void*)) { aot_yield_ = yield; }
+#endif
 
     // SNES CPU register interface
 
@@ -84,6 +95,7 @@ public:
     const FxConfig& config() const { return config_; }
 
 private:
+    friend struct FxAotAccess;
 #ifdef SUPERFX3_TEST
     friend struct TestSuperFx;
 #endif
@@ -93,6 +105,12 @@ private:
     FxConfig config_{};                     ///< Active hardware and timing configuration.
     FxBackend backend_{};                   ///< Memory and IRQ interface.
     FxState state_{};                       ///< Complete mutable processor state.
+
+#if SUPERFX3_AOT
+    const FxAotModule* aot_ = nullptr;       ///< Native module verified against the installed FX ROM.
+    uint32_t aot_generation_ = 0;           ///< ROM generation checked during identity verification.
+    bool (*aot_yield_)(void*) = nullptr;     ///< Requests a host boundary before the next instruction.
+#endif
 
     // Program cache
 

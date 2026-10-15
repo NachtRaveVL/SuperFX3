@@ -6,6 +6,7 @@
  */
 
 #include "qspi_rom.h"
+#include "fx_backend.h"
 
 #include "snes_bus.h"
 #include "qspi_bus.h"
@@ -44,6 +45,9 @@ bool qspi_rom_program(void*, uint32_t offset, const uint8_t* data, uint32_t size
         return false;
     if (!qspi_bus_try_acquire())
         return false;
+#if SUPERFX3_AOT
+    fx3_aot_rom_changed();
+#endif
     RomSector sector{fx3_qspi::FX_CODE_OFFSET + offset, data, false};
     const bool ok = flash_safe_execute(program_sector, &sector, 1000) == PICO_OK && sector.ok;
     qspi_bus_release();

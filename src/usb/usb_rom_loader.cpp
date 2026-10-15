@@ -8,6 +8,7 @@
 #include "usb_rom_loader.h"
 
 #include "platform/rp2350/parallel_rom_gpio.h"
+#include "platform/rp2350/fx_backend.h"
 #include "platform/rp2350/qspi_rom.h"
 #include "platform/rp2350/qspi_save.h"
 #include "platform/rp2350/snes_bus.h"
@@ -39,7 +40,12 @@ SnesRomInstaller& installer() {
     return value;
 }
 
-bool sink_begin(void*, UsbRomFileType type, uint32_t) { return installer().begin(type); }
+bool sink_begin(void*, UsbRomFileType type, uint32_t) {
+#if SUPERFX3_AOT
+    fx3_aot_rom_changed();
+#endif
+    return installer().begin(type);
+}
 bool sink_write(void*, uint32_t offset, const uint8_t* data, size_t size) {
     return installer().stage(offset, data, size);
 }

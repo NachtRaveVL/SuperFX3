@@ -213,7 +213,7 @@ QspiSdResult qspi_sd_command(const uint8_t* command, uint8_t* response,
         (block_size && !block) || clock_hz < 250000u || clock_hz > 4000000u ||
         !sram_buffer(command, 6) || !sram_buffer(response, response_size) ||
         !sram_buffer(block, block_size + 2u) ||
-        m33_eppb_hw->nmi_mask[0] || m33_eppb_hw->nmi_mask[1])
+        eppb_hw->nmi_mask[0] || eppb_hw->nmi_mask[1])
         return QspiSdResult::Unavailable;
     if (!qspi_bus_audio_begin())
         return QspiSdResult::Busy;
@@ -235,7 +235,7 @@ QspiSdResult qspi_sd_exchange(const uint8_t* tx, uint8_t* rx, uint32_t size,
     if (sio_hw->cpuid != 1 || !size || size > 4096u || clock_hz < 250000u ||
         clock_hz > 4000000u || !sram_buffer(tx, size) || !sram_buffer(rx, size))
         return QspiSdResult::Unavailable;
-    if (m33_eppb_hw->nmi_mask[0] || m33_eppb_hw->nmi_mask[1])
+    if (eppb_hw->nmi_mask[0] || eppb_hw->nmi_mask[1])
         return QspiSdResult::Unavailable;
     const uint32_t half_cycles = (150000000u + 2u * clock_hz - 1u) / (2u * clock_hz);
     if (!qspi_bus_audio_begin())

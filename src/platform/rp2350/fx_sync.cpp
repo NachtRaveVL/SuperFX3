@@ -160,9 +160,19 @@ static bool fx_sync_pop_command(FxSyncCommand& command) {
     }
 }
 
+#if SUPERFX3_AOT
+static bool fx_sync_aot_yield(void*) {
+    return g_command_read.load(std::memory_order_acquire) != g_command_write.load(std::memory_order_acquire) ||
+           g_irq_clear_pending.load(std::memory_order_acquire);
+}
+#endif
+
 void fx_sync_init(SuperFx& fx, const FxBackend& backend) {
     g_fx = &fx;
     g_backend = backend;
+#if SUPERFX3_AOT
+    fx.set_aot_yield(fx_sync_aot_yield);
+#endif
 
     g_command_write.store(0, std::memory_order_relaxed);
     g_command_read.store(0, std::memory_order_relaxed);
@@ -211,8 +221,13 @@ bool fx_sync_core1_service() {
     // FIXME: Add real SNES clock timing before treating FX1/FX2 execution as cycle-accurate.
     // The RP2350 service loop has no master-clock timestamp to feed run_accurate(). FX3 is
     // intentionally using Unlimited timing, but legacy timing modes are not validated yet.
-    if (g_fx->running())
+    if (g_fx->running()) {
+#if SUPERFX3_AOT
+        g_fx->run_unlimited(g_fx->aot_enabled() ? 16u : 1u);
+#else
         g_fx->run_unlimited(1);
+#endif
+    }
 
     fx_sync_publish_state();
 

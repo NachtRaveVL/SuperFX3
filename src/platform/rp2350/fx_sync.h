@@ -18,7 +18,7 @@ void fx_sync_video_release();
 /// Initializes cross-core SuperFX ownership, command queues, and runtime snapshots.
 void fx_sync_init(SuperFx& fx, const FxBackend& backend);
 
-/// Services queued CPU writes and executes one SuperFX instruction on core 1.
+/// Services queued CPU writes and executes a bounded SuperFX slice on core 1.
 bool fx_sync_core1_service();
 
 /// Provides a core-0-safe SNES register read using snapshots while core 1 owns state.

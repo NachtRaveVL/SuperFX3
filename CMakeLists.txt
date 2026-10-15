@@ -48,6 +48,7 @@ add_executable(superfx3
     src/video/fx3_video_stream.cpp
 
     src/fx/fx_core.cpp
+    src/fx/fx_aot.cpp
     src/fx/fx_decode.cpp
     src/fx/fx_ops_control.cpp
     src/fx/fx_ops_alu.cpp
@@ -145,6 +146,51 @@ pico_add_extra_outputs(superfx3)
 # The diagnostic ROM is intentionally a separate target. Firmware-only builds do
 # not need cc65, while `fx3_testrom` gives us the 65816 supervisor and GSU-visible ROM.
 find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+
+set(SUPERFX3_AOT_ROM "" CACHE FILEPATH "Canonical FX3 ROM bound to native code (empty for interpreter only)")
+set(SUPERFX3_AOT_ENTRIES "" CACHE STRING "GSU entry addresses or linker symbols, separated by semicolons")
+set(SUPERFX3_AOT_BINARY "" CACHE FILEPATH "Optional assembled GSU binary for source-aware translation")
+set(SUPERFX3_AOT_BASE "01:0000" CACHE STRING "GSU binary load bank:address")
+set(SUPERFX3_AOT_SYMBOLS "" CACHE FILEPATH "Optional ld65 labels for the GSU binary")
+if(SUPERFX3_AOT_ROM)
+    if(NOT SUPERFX3_AOT_ENTRIES)
+        message(FATAL_ERROR "AOT requires SUPERFX3_AOT_ENTRIES")
+    endif()
+    get_filename_component(AOT_ROM "${SUPERFX3_AOT_ROM}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(AOT_DEPENDS "${AOT_ROM}" src/tools/gsu_aot.py src/tools/make_snes_rom_image.py src/fx/fx_aot.h)
+    if(SUPERFX3_AOT_BINARY)
+        get_filename_component(AOT_BINARY "${SUPERFX3_AOT_BINARY}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        set(AOT_ARGS binary "${AOT_BINARY}" "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot.c"
+                     --base "${SUPERFX3_AOT_BASE}" --identity-rom "${AOT_ROM}")
+        list(APPEND AOT_DEPENDS "${AOT_BINARY}")
+        if(SUPERFX3_AOT_SYMBOLS)
+            get_filename_component(AOT_SYMBOLS "${SUPERFX3_AOT_SYMBOLS}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+            list(APPEND AOT_ARGS --symbols "${AOT_SYMBOLS}")
+            list(APPEND AOT_DEPENDS "${AOT_SYMBOLS}")
+        endif()
+    else()
+        if(SUPERFX3_AOT_SYMBOLS)
+            message(FATAL_ERROR "AOT symbols require SUPERFX3_AOT_BINARY")
+        endif()
+        set(AOT_ARGS rom "${AOT_ROM}" "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot.c")
+    endif()
+    foreach(ENTRY IN LISTS SUPERFX3_AOT_ENTRIES)
+        list(APPEND AOT_ARGS --entry "${ENTRY}")
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot_inputs.txt" CONTENT "${AOT_ARGS}\n")
+    list(APPEND AOT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot_inputs.txt")
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot.c" "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot.json"
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_LIST_DIR}/src/tools/gsu_aot.py" ${AOT_ARGS}
+        DEPENDS ${AOT_DEPENDS}
+        COMMENT "Translating matching FX3 GSU code to C"
+        VERBATIM
+    )
+    target_sources(superfx3 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fx3_aot.c")
+    target_compile_definitions(superfx3 PRIVATE SUPERFX3_AOT=1)
+elseif(SUPERFX3_AOT_BINARY OR SUPERFX3_AOT_SYMBOLS OR SUPERFX3_AOT_ENTRIES)
+    message(FATAL_ERROR "AOT inputs require SUPERFX3_AOT_ROM for runtime identity validation")
+endif()
 
 if(SUPERFX3_BOARD_REVISION STREQUAL "B")
     add_custom_command(TARGET superfx3 POST_BUILD

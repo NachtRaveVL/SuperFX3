@@ -2,7 +2,7 @@
 
 SuperFX3 FOSS firmware for RP2350B-based SNES cartridges utilizing NR-RetroWorks developed interfacing.
 
-**SuperFX3 Firmware v0.10.2**
+**SuperFX3 Firmware v0.11.0**
 
 This project implements the Super FX / GSU processor family in firmware, with SuperFX3 as the current hardware target. The RP2350B handles the SNES cartridge bus, runs the GSU core, and provides shared RAM plus FX-visible ROM storage.
 
@@ -123,7 +123,7 @@ python3 src/tools/make_fx3_video.py intro.mp4 --output sd --asset-id 0001
 
 Copy the generated `video/0001.fmv` and `audio/0001.brr` to SD. Default: 6 fps, 3584 DMA bytes/VBlank. Compact frames can use `--fps 20`; oversized frames are rejected. PAL: `--refresh 50 --fps 5`. `--silent` uses VBlank timing.
 
-SD, saves and installation share QSPI ownership. SD exchanges use SRAM bus service with PIO interrupts active and GSU writes deferred. Rev B adds approximately 37 KiB of audio buffers; target linking, and stack headroom.
+SD, saves and installation share QSPI ownership. SD exchanges use SRAM bus service with PIO interrupts active and GSU writes deferred. Rev B adds approximately 37 KiB of audio buffers.
 
 Addresses are mirrored in banks `$00-$3F/$80-$BF`. Access is from the SNES CPU.
 All registers use byte accesses; multibyte values are little-endian.
@@ -240,48 +240,7 @@ The main linked firmware output is:
 build/superfx3.elf
 ```
 
-The Pico SDK also generates `.bin`, `.hex`, `.uf2`, map, and disassembly outputs. The raw `.bin` is used when creating a combined QSPI image. The build reports firmware-partition use and static `data+BSS` SRAM use after linking.
-
----
-
-# FX3 Diagnostic ROM
-
-![SuperFX3 Diagnostic ROM](testrom/testrom.png)  
-`testrom/` contains a SNES diagnostic application for exercising the FX3 implementation. The 65816 owns the menu, test setup, timeouts, validation, and display while small GSU kernels perform the operations under test.
-
-Build it with:
-
-```bash
-python3 testrom/build.py
-```
-
-Or through CMake:
-
-```bash
-cmake --build build --target fx3_testrom
-```
-
-The build produces:
-
-File | Purpose
---- | ---
-`fx3_test.sfc` | Authoritative 3 MiB canonical FX3 diagnostic ROM
-`fx3_test_fxrom.bin` | Compact linked GSU kernels for development/debugging
-`fx3_test_fxrom_partition.bin` | 3 MiB FX-visible ROM derived from the canonical `.sfc`
-`fx3_test_parallel_rom.bin` | 16 MiB parallel NOR image derived from the canonical `.sfc`
-`fx3_test_manifest.json` | Hashes, sizes, QSPI offset, GSU entry points, and matched-pair ID
-
-The suite covers register access, STOP, repeated START/STOP, shared RAM, ALU behavior, FX ROM reads, ROM-to-ALU-to-RAM execution, PLOT, RPIX, CLEAR, and current FX3 C2P behavior. Graphics tests validate shared RAM before showing the result on screen.
-
-Run source/layout checks without cc65:
-
-```bash
-python3 testrom/build.py --check
-```
-
-The native `ca65`/`ld65` build has been verified, and the 65816 supervisor UI has been smoke-tested in Snes9x. Hardware FX3 validation is still pending.
-
-See `testrom/README.md` for the test ABI and programming-image details.
+The Pico SDK also generates `.bin`, `.hex`, `.uf2`, map, and disassembly outputs. The raw `.bin` is used when creating a combined QSPI image. The build reports firmware-partition use, SRAM code/data, reserved heap/stacks, and main heap space after linking.
 
 ---
 
@@ -310,6 +269,41 @@ Supported mappings are `lorom`, `hirom`, `exlorom`, `exhirom`, `fx3`, `superfx-e
 Programming images are padded to the selected physical ROM capacity with `0xFF`. The default FX3/raw profile retains full SRAM banks `$70-$71`. Installed ExLoROM instead uses the low halves of `$70-$7D`/`$F0-$FD` for SRAM; their upper halves remain ROM. ExHiROM uses `$20-$3F`/`$A0-$BF:$6000-$7FFF` for SRAM, with FX3 registers still available in `$00-$1F`/`$80-$9F`. These extended profiles cannot simultaneously provide the original full-bank `$71` framebuffer window. Both extended profiles allow ROM reads in `$72-$7D`.
 
 Mapped 128-Mbit images carry a 16-byte `S3MP` descriptor with the map, canonical ROM size, declared SRAM size, and cartridge type at physical `0x7E0000`, a SNES WRAM address that cannot expose cartridge ROM. Both the offline packer and USB installer emit it, and firmware reads it before enabling console translators. Smaller devices and raw images also use a validated bus-visible SNES header for SRAM/type metadata; images without either retain the default FX3 profile.
+
+## Source-Aware GSU-to-C AOT execution
+
+Universal firmware builds simply use the FX3 interpreter for any given `.sfc`/`.smc` loaded while optional release-style AOT builds translate known GSU code into compatible C code for Pico-local compilation/optimization executed on Core 1, sharing the existing registers, pipelines, graphics and STOP/SAVE handlers. Unknown addresses, changed opcodes and executable SRAM fall back without restarting the guest. Core 0 retains bus service.
+
+Standalone translation:
+
+```bash
+python3 src/tools/gsu_aot.py binary kernels.bin kernels.c --base 01:0000 --symbols kernels.lbl --entry FxKernel_AluAdd --identity-rom game.sfc
+python3 src/tools/gsu_aot.py rom game.sfc game_aot.c --entry 01:0100
+```
+
+Addresses are hexadecimal `BANK:ADDR`; repeat `--entry` for additional launches. Both frontends share one instruction graph and C emitter. ROM input uses the normal FX3 normalization and mirrored 3 MiB image. Binary input must match its mapped bytes
+in `--identity-rom` to become firmware-eligible; omitting it produces an unbound module for host development only. The JSON manifest records SHA-256 identities, entries and fallback boundaries. Discovery defaults to 4096 instruction states.
+
+With the Pico SDK configured, build AOT enabled firmware via:
+
+```bash
+cmake -S . -B build-aot -DCMAKE_BUILD_TYPE=Release -DSUPERFX3_AOT_ROM=/path/game.sfc '-DSUPERFX3_AOT_ENTRIES=01:0100;01:0200'
+cmake --build build-aot -j
+```
+
+Source-aware builds require `SUPERFX3_AOT_BINARY`, `SUPERFX3_AOT_BASE`, and optional `SUPERFX3_AOT_SYMBOLS` for linker-symbol entries. The ROM remains required. CMake tracks input changes; the 496 KiB firmware limit and QSPI layout are unchanged.
+
+At startup, AOT is enabled only if the full 3 MiB FX image hash matches. Core 1 executes up to 16 instructions per service, yielding for bus events. ROM uploads invalidate AOT until restart and revalidation, even if programming fails. SNES resets and save writes preserve valid bindings.
+
+Optional `--trace trace.json` accepts pre-execution records containing pbr, r15 (fetch PC), and opcode (buffered byte, including delay slots). Automatic launch discovery and Mesen trace export remain unimplemented.
+
+Each core reserves a 2 KiB stack; maximum observed compiler frame is 336 bytes, excluding nested calls and interrupts. USB metadata saves 11.5 KiB RAM without reducing capacity.
+
+Optionally running `python3 src/tests/aot_tests.py --benchmark` measures host performance and boot hashing (but not RP2350 speed).
+
+### ROM-Only GSU-to-C AOT execution
+
+Currently this feature has not yet been completed. It is slated for future development.
 
 ## USB drag-and-drop programming
 
@@ -353,6 +347,47 @@ The save journal, starting at `0x07C000`, holds four 132 KiB slots, each contain
 Failure leaves the GSU stopped with nonzero R15 and no new completion IRQ. Firmware exposes the result through `save_failed` and `qspi_save_last_ok()`; guest software should use a timeout and explicitly restart after recovery. Reset/disconnect saves remain serialized fallbacks. Cartridge type `$17` disables persistence, while `$18` enables it; a disabled SAVE_AND_STOP is a successful no-op. The journal format remains a complete 128 KiB snapshot even when the CPU-visible SRAM declaration is smaller. Saves never modify firmware, FX ROM, or parallel ROM.
 
 **Wait for save completion before removing power.** Sudden power loss cannot trigger a reliable save. The journal stores one cartridge-wide SRAM image, without per-game slots.
+
+---
+
+# FX3 Diagnostic ROM
+
+![SuperFX3 Diagnostic ROM](testrom/testrom.png)  
+`testrom/` contains a SNES diagnostic application for exercising the FX3 implementation. The 65816 owns the menu, test setup, timeouts, validation, and display while small GSU kernels perform the operations under test.
+
+Build it with:
+
+```bash
+python3 testrom/build.py
+```
+
+Or through CMake:
+
+```bash
+cmake --build build --target fx3_testrom
+```
+
+The build produces:
+
+File | Purpose
+--- | ---
+`fx3_test.sfc` | Authoritative 3 MiB canonical FX3 diagnostic ROM
+`fx3_test_fxrom.bin` | Compact linked GSU kernels for development/debugging
+`fx3_test_fxrom_partition.bin` | 3 MiB FX-visible ROM derived from the canonical `.sfc`
+`fx3_test_parallel_rom.bin` | 16 MiB parallel NOR image derived from the canonical `.sfc`
+`fx3_test_manifest.json` | Hashes, sizes, QSPI offset, GSU entry points, and matched-pair ID
+
+The suite covers register access, STOP, repeated START/STOP, shared RAM, ALU behavior, FX ROM reads, ROM-to-ALU-to-RAM execution, PLOT, RPIX, CLEAR, and current FX3 C2P behavior. Graphics tests validate shared RAM before showing the result on screen.
+
+Run source/layout checks without cc65:
+
+```bash
+python3 testrom/build.py --check
+```
+
+The native `ca65`/`ld65` build has been verified, and the 65816 supervisor UI has been smoke-tested in Snes9x. Hardware FX3 validation is still pending.
+
+See `testrom/README.md` for the test ABI and programming-image details.
 
 ---
 
@@ -411,7 +446,7 @@ Remaining hardware work includes:
 * PIO timing under cartridge load
 * Cross-core queue depth and worst-case service latency
 * CPU-write ordering and shared-state publication against hardware or trusted traces
-* Production SRAM/linker-map accounting
+* Runtime stack high-water marks and heap use
 * Real-board SAVE_AND_STOP/reset/disconnect saves, Core-0 lockout latency, SNES bus behavior during lockout, USB host compatibility, and programming time
 * Final FX3 behavior checks against hardware and trusted traces
 * Legacy GSU1/GSU2 timing if those modes remain supported

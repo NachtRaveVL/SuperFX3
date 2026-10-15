@@ -34,3 +34,8 @@ FxBackend fx_backend_create(Rp2350FxBackendContext* context);
 
 /// Validates the production SRAM callbacks/context used during a live SD window.
 bool fx_backend_sd_safe(const FxBackend& backend);
+
+#if SUPERFX3_AOT
+/// Invalidates verified native code before any game ROM programming begins.
+void fx3_aot_rom_changed();
+#endif

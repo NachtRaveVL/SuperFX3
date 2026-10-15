@@ -22,6 +22,12 @@ static_assert(PICO_FLASH_SIZE_BYTES == fx3_qspi::FLASH_SIZE,
 
 extern "C" const uint8_t __flash_binary_end;
 
+#if SUPERFX3_AOT
+static std::atomic<uint32_t> g_rom_generation {0};
+void fx3_aot_rom_changed() { g_rom_generation.fetch_add(1, std::memory_order_acq_rel); }
+static uint32_t fx_rom_generation(void*) { return g_rom_generation.load(std::memory_order_acquire); }
+#endif
+
 bool fx3_qspi_rom_init(Rp2350FxBackendContext& context) {
     const uintptr_t rom_start = static_cast<uintptr_t>(XIP_BASE) + fx3_qspi::FX_CODE_OFFSET;
     const uintptr_t save_start = static_cast<uintptr_t>(XIP_BASE) + fx3_qspi::SAVE_OFFSET;
@@ -86,6 +92,9 @@ FxBackend fx_backend_create(Rp2350FxBackendContext* context) {
 
     backend.context = context;
     backend.rom_read = fx_rom_read;
+#if SUPERFX3_AOT
+    backend.rom_generation = fx_rom_generation;
+#endif
     // cpu_rom_read remains null because SNES CPU ROM reads stay on the parallel-ROM/PIO path.
     backend.ram_read = fx_ram_read;
     backend.ram_write = fx_ram_write;

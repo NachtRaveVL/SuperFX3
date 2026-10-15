@@ -13,6 +13,10 @@
 void SuperFx::init(const FxConfig& config, const FxBackend& backend) {
     config_ = config;
     backend_ = backend;
+#if SUPERFX3_AOT
+    aot_ = nullptr;
+    aot_yield_ = nullptr;
+#endif
 
     reset();
 }
@@ -133,8 +137,30 @@ void SuperFx::run_accurate(uint32_t snes_master_clock) {
 void SuperFx::run_unlimited(uint32_t instruction_budget) {
     // FX3 uses this path so completion time is limited by the RP2350 rather
     // than by the original GSU clock divider.
-    while (!stopped_ && instruction_budget--) {
+#if SUPERFX3_AOT
+    FxAotHost host;
+    bool bound = false;
+#endif
+    while (!stopped_ && instruction_budget) {
+#if SUPERFX3_AOT
+        if (aot_yield_ && aot_yield_(this)) break;
+        if (aot_) {
+            if (!aot_enabled()) {
+                aot_ = nullptr;
+            } else {
+                if (!bound) {
+                    host = fx_aot_bind(*this);
+                    bound = true;
+                }
+                const uint32_t retired = aot_->run(&host, instruction_budget);
+                instruction_budget -= retired;
+                if (retired) continue;
+                if (aot_yield_ && aot_yield_(this)) break;
+            }
+        }
+#endif
         execute();
+        instruction_budget--;
     }
 }
 

@@ -82,4 +82,4 @@ inline systick_hw_t systick_instance;
 inline auto* systick_hw = &systick_instance;
 struct m33_eppb_hw_t { uint32_t nmi_mask[2] {}; };
 inline m33_eppb_hw_t eppb_instance;
-inline auto* m33_eppb_hw = &eppb_instance;
+inline auto* eppb_hw = &eppb_instance;
