@@ -17,6 +17,7 @@
 .include "runner.asm"
 .include "av.asm"
 .include "ui.asm"
+.include "pio_stress.asm"
 .include "startup.asm"
 
 .include "gsu_expected.inc"
@@ -40,6 +41,25 @@ StrColdHelp:     .byte "Y COLD SAVE TEST", 0
 StrColdNeeded:   .byte "COLD BOOT THEN PRESS Y", 0
 StrTokenCheck:   .byte "MATCH TOKEN TO STAGE 1", 0
 StrReboot:       .byte "COLD BOOT REQUIRED", 0
+StrStopped:      .byte "STOPPED", 0
+StrPioKib:       .byte "CHECKED KIB 0X", 0
+StrPioFrames:    .byte "BATCH FRAMES 0X", 0
+StrPioRate:      .byte "GOODPUT MIB/S ", 0
+StrPioBank:      .byte "BUS BANK 0X", 0
+StrPioErrors:    .byte "ERRORS (COUNT) 0X", 0
+StrPioContinuous:.byte "PIO CONTINUOUS STRESS", 0
+StrPioStop:      .byte "B STOP AFTER BLOCK", 0
+StrPioCpu:       .byte "CPU BURST", 0
+StrPioDmaRead:   .byte "DMA READ", 0
+StrPioDmaWrite:  .byte "DMA WRITE", 0
+StrPioTurn:      .byte "TURNAROUND", 0
+StrPioMixed:     .byte "MIXED ACCESS", 0
+StrPioGsu:       .byte "CONCURRENT GSU", 0
+StrPioSd:        .byte "CONCURRENT SD", 0
+PioModeNames:
+    .word StrPioCpu, StrPioDmaRead, StrPioDmaWrite, StrPioTurn
+    .word StrPioMixed, StrPioGsu, StrPioSd
+
 StrExpected:     .byte "EXPECT WORD 0X", 0
 StrActual:       .byte "ACTUAL WORD 0X", 0
 StrAddress:      .byte "BYTE ADDR   0X", 0

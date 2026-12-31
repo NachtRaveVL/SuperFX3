@@ -137,6 +137,8 @@ RenderResult:
     beq @skipped
     cmp #TEST_RESULT_REBOOT_REQUIRED
     beq @reboot
+    cmp #TEST_RESULT_STOPPED
+    beq @stopped
     ldx #StrFail
     bra @print_result
 @pass:
@@ -150,6 +152,9 @@ RenderResult:
     bra @print_result
 @reboot:
     ldx #StrReboot
+    bra @print_result
+@stopped:
+    ldx #StrStopped
 @print_result:
     lda #((7 * 32 + 10) * 2)
     jsr TextSetCursor
@@ -161,6 +166,10 @@ RenderResult:
     jmp @footer
 :
     cmp #TEST_RESULT_REBOOT_REQUIRED
+    bne :+
+    jmp @footer
+:
+    cmp #TEST_RESULT_STOPPED
     bne :+
     jmp @footer
 :
@@ -197,6 +206,10 @@ RenderResult:
     jsr TextPrintHex16
 
 @footer:
+    lda pio_active
+    beq :+
+    jsr RenderPioStats
+:
     TEXT_AT 1, 22, StrARunAgain
     TEXT_AT 1, 23, StrBBack
     rts
@@ -252,6 +265,7 @@ RunAllTests:
     stz skip_count
     lda #$FFFF
     sta first_failure
+    sta first_pio_bank
     stz ui_index
 
 @next:
@@ -265,7 +279,9 @@ RunAllTests:
     .a8
     lda TestRegistry+TD_FLAGS,y
     and #TEST_FLAG_MANUAL
-    bne @skip_manual
+    beq :+
+    jmp @skip_manual
+:
     rep #$20
     .a16
     lda ui_index
@@ -298,6 +314,10 @@ RunAllTests:
     sta first_actual
     lda last_address
     sta first_address
+    lda pio_active
+    beq @advance
+    lda pio_fail_bank
+    sta first_pio_bank
     bra @advance
 @passed:
     inc pass_count
@@ -369,6 +389,12 @@ RenderSummary:
     jsr TextPrintHex16
     TEXT_AT 1, 18, StrAddress
     lda first_address
+    jsr TextPrintHex16
+    lda first_pio_bank
+    cmp #$FFFF
+    beq @footer
+    TEXT_AT 1, 19, StrPioBank
+    lda first_pio_bank
     jsr TextPrintHex16
     bra @footer
 @all_passed:

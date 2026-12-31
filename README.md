@@ -362,7 +362,7 @@ python3 testrom/build.py --chip-size-mbit 64 --qspi-size-mbit 32
 
 The GSU-focused suite includes instruction-family checks, ROM/RAM access, graphics, FX3a commands, save commit and cold restore, and optional SD A/V stream tests. Outputs use the production flash geometry.
 
-Press START for factory testing; after a complete power removal, press Y to verify the saved token. See [testrom/README.md](testrom/README.md) for the procedure and build options.
+Press START for factory testing, including PIO CPU/DMA and concurrent GSU stress; after a complete power removal, press Y to verify the saved token. Select PIO / CONTINUOUS STRESS for extended testing. See [testrom/README.md](testrom/README.md) for the procedure and build options.
 
 ---
 

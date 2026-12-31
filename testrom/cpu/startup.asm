@@ -22,6 +22,7 @@ Reset:
     stz menu_top
     stz current_test
     stz irq_seen
+    stz frame_counter
     stz save_committed_this_boot
 
     jsr PpuInit
@@ -93,6 +94,7 @@ NmiHandler:
     lda RDNMI
     rep #$20
     .a16
+    inc frame_counter
     ply
     plx
     pla

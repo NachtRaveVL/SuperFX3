@@ -168,15 +168,34 @@ def kernels():
     return result
 
 
+def pio_worker():
+    """Run until the CPU writes the stop word; touch ROM and private shared RAM."""
+    base = BASE + sum(len(group.code) for group in kernels())
+    k = Kernel("PioWorker", base)
+    k.iwt(0, 1); k.emit(0x3F, 0xDF)  # ROM bank 1
+    k.iwt(2, 0); k.iwt(5, 0)
+    loop = len(k.code)
+    k.iwt(14, 0x7FFF); k.emit(0x23, 0xEF)
+    k.sm(3, 0x0804)
+    k.emit(0xD5); k.sm(5, 0x0802)
+    k.emit(0x3D, 0xF0, 0x00, 0x08, 0x52)
+    displacement = loop - (len(k.code) + 2)
+    assert -128 <= displacement <= 127
+    k.emit(0x09, displacement & 0xFF, 1)
+    k.finish()
+    return k
+
+
 def emit(generated):
     generated.mkdir(parents=True, exist_ok=True)
     groups = kernels()
     fx = ['; Generated instruction vectors.', '.segment "FXVECTORS"']
     cpu = ['; Generated expected results.', '.segment "RODATA"', 'VectorExpected:']
-    for k in groups:
+    for k in groups + [pio_worker()]:
         fx += [f'.export FxKernel_{k.name}', f'FxKernel_{k.name}:']
         fx += ['    .byte ' + ','.join(f'${x:02X}' for x in k.code[i:i+16]) for i in range(0,len(k.code),16)]
-        cpu += ['    .word ' + ','.join(f'${x:04X}' for x in k.expected)]
+        if k.expected:
+            cpu += ['    .word ' + ','.join(f'${x:04X}' for x in k.expected)]
     (generated/'gsu_vectors.inc').write_text('\n'.join(fx)+'\n')
     (generated/'gsu_expected.inc').write_text('\n'.join(cpu)+'\n')
 
@@ -192,6 +211,9 @@ def emit_host_header(path):
     for i,k in enumerate(groups):
         lines.append(f'    {{"{k.name}",{k.base},code_{i},sizeof(code_{i}),expected_{i},sizeof(expected_{i})/sizeof(uint16_t)}},')
     lines += ["};"]
+    worker = pio_worker()
+    lines += [f"static constexpr unsigned pio_worker_base = {worker.base};",
+              "static const uint8_t pio_worker_code[] = {" + ",".join(map(str,worker.code)) + "};"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines)+"\n")
 

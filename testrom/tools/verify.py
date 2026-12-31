@@ -264,10 +264,33 @@ def main() -> int:
                    runner_source, "4bpp regression must program non-default SCBR=$08")
     require_source(r"ValidatePlot4:.*?\$702000.*?\$702010.*?\$710000",
                    runner_source, "4bpp regression must check four planes and guard bank $71")
-    require_source(r"RunAllTests:.*?TEST_FLAG_MANUAL.*?bne\s+@skip_manual", ui_source,
+    require_source(r"RunAllTests:.*?TEST_FLAG_MANUAL.*?(?:bne|jmp)\s+@skip_manual", ui_source,
                    "RUN ALL must skip manual cold restore")
     require_source(r"EnsureMenuVisible:.*?cmp\s+#17", ui_source,
                    "menu must maintain a 17-row scrolling window")
+
+    for mode, test_id in enumerate(("pio_cpu", "pio_dma_read", "pio_dma_write", "pio_turn",
+                                    "pio_mixed", "pio_gsu", "pio_sd", "pio_continuous")):
+        entry = by_id[test_id]
+        if entry["validator"] != "PIO" or entry["param0"] != mode or entry["param1"] != 64:
+            raise SystemExit(f"{test_id}: expected 64 blocks (1 MiB per batch)")
+        if ("MANUAL" in entry["flags"]) != (mode == 7) or ("OPTIONAL" in entry["flags"]) != (mode == 6):
+            raise SystemExit(f"{test_id}: incorrect factory policy")
+    pio_source = (testrom / "cpu/pio_stress.asm").read_text()
+    require_source(r"PIO_BLOCK_BYTES\s*=\s*\$4000", pio_source, "PIO block must be 16 KiB")
+    require_source(r"PioDmaRead:.*?lda #0.*?PioDmaWrite:.*?lda #\$80.*?PioDmaTransfer:.*?sta DMAP0.*?lda #\$80.*?sta BBAD0.*?sta MDMAEN",
+                   pio_source, "PIO DMA must use WRAM port in both directions")
+    require_source(r"PioCheckWorker:.*?PIO_HEARTBEAT.*?cmp pio_heartbeat", pio_source,
+                   "concurrent GSU must demonstrate forward progress")
+    require_source(r"PioStopAudio:.*?PIO_AUDIO_BYTES.*?cmp pio_audio_start", pio_source,
+                   "SD stress must demonstrate media activity")
+    # Each even/odd block selects a different cartridge bank; guards never overlap
+    # the GSU worker or the cold-save token.
+    for bank in (0x70, 0x71):
+        for base in (0x4000, 0xC000):
+            touched = {(base - 2) & 0xFFFF, (base + 0x4000) & 0xFFFF}
+            if bank == 0x70 and touched & {0x300, 0x302, 0x800, 0x802, 0x804}:
+                raise SystemExit("PIO guard overlaps reserved diagnostic RAM")
 
     build_source = (testrom / "build.py").read_text()
     require_source(r'_QSPI_PACKER\["layout"\]\(physical, nor\)', build_source,

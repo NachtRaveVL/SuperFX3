@@ -410,6 +410,120 @@
     "expected": 0
   },
   {
+    "id": "pio_cpu",
+    "name": "PIO / CPU BURST",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY"
+    ],
+    "timeout": 180,
+    "param0": 0,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_dma_read",
+    "name": "PIO / DMA READ",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY"
+    ],
+    "timeout": 180,
+    "param0": 1,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_dma_write",
+    "name": "PIO / DMA WRITE",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY"
+    ],
+    "timeout": 180,
+    "param0": 2,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_turn",
+    "name": "PIO / TURNAROUND",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY"
+    ],
+    "timeout": 180,
+    "param0": 3,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_mixed",
+    "name": "PIO / MIXED ACCESS",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY"
+    ],
+    "timeout": 180,
+    "param0": 4,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_gsu",
+    "name": "PIO / CONCURRENT GSU",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY"
+    ],
+    "timeout": 180,
+    "param0": 5,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_sd",
+    "name": "PIO / CONCURRENT SD",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY",
+      "OPTIONAL"
+    ],
+    "timeout": 180,
+    "param0": 6,
+    "param1": 64,
+    "expected": 0
+  },
+  {
+    "id": "pio_continuous",
+    "name": "PIO / CONTINUOUS STRESS",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "PIO",
+    "flags": [
+      "CPU_ONLY",
+      "MANUAL"
+    ],
+    "timeout": 180,
+    "param0": 7,
+    "param1": 64,
+    "expected": 0
+  },
+  {
     "id": "save_and_stop",
     "name": "SAVE / COMMIT ALT3 STOP",
     "kernel": "FxKernel_SaveAndStop",

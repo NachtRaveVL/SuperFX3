@@ -38,3 +38,25 @@ save_committed_this_boot: .res 2
 first_expected:     .res 2
 first_actual:       .res 2
 first_address:      .res 2
+
+frame_counter:       .res 2
+pio_active:          .res 2
+pio_continuous:      .res 2
+pio_mode:            .res 2
+pio_blocks:          .res 2
+pio_limit:           .res 2
+pio_total_kib:       .res 4
+pio_start_frame:     .res 2
+pio_frames:          .res 2
+pio_rate:            .res 2
+pio_seed:            .res 2
+pio_cart:            .res 3
+pio_source:          .res 3
+pio_dest:            .res 3
+pio_guard:           .res 3
+pio_worker:          .res 2
+pio_heartbeat:       .res 2
+pio_audio:           .res 2
+pio_audio_start:     .res 4
+pio_fail_bank:       .res 2
+first_pio_bank:      .res 2

@@ -14,6 +14,7 @@ RunCurrentTest:
     stz last_actual
     stz last_address
     stz irq_seen
+    stz pio_active
 
     jsr ResetGsuForTest
     jsr SetupCurrentTest
@@ -289,6 +290,10 @@ ValidateCurrentTest:
     sep #$20
     .a8
     lda TestRegistry+TD_VALIDATOR,y
+    cmp #VALIDATE_PIO
+    bne :+
+    jmp ValidatePioStress
+:
     cmp #VALIDATE_AUDIO
     bne :+
     jmp ValidateAudio

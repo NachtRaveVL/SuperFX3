@@ -8,9 +8,9 @@ def generate(directory: Path):
     video = directory / "video/FFFE.fmv"
     audio.parent.mkdir(parents=True, exist_ok=True)
     video.parent.mkdir(parents=True, exist_ok=True)
-    # Non-musical BRR diagnostic bit pattern; enough blocks to prime one page.
+    # Non-musical BRR diagnostic bit pattern; enough blocks for sustained FIFO refills.
     brr = bytes((0, 0x12, 0x34, 0, 0, 0, 0, 0, 0))
-    audio.write_bytes(brr * 300)
+    audio.write_bytes(brr * 32768)
     frame = b"\x5a\xa5" + bytes(32 + 32*28*2 + 32 - 2)
     duration = 1600
     header = struct.pack("<4sBBHHHIIIII", b"SFXV", 1, 0, 256, 224, 32, 1, duration, 0, 0, 0)

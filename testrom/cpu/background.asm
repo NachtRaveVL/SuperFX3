@@ -104,10 +104,13 @@ BackgroundSetForResult:
     beq BackgroundSetTimeout
     cmp #TEST_RESULT_REBOOT_REQUIRED
     beq BackgroundSetTimeout
+    cmp #TEST_RESULT_STOPPED
+    beq BackgroundSetTimeout
     bra BackgroundSetFail
 
 BackgroundSetForSummary:
     lda fail_count
+    ora timeout_total
     bne BackgroundSetFail
     bra BackgroundSetTimeout  ; Stage 2 cold-save verification is still required.
 

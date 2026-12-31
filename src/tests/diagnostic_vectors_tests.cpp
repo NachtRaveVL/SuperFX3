@@ -39,4 +39,32 @@ int main() {
         }
         std::printf("%s: PASS (%zu checks)\n", v.name, v.count);
     }
+
+    TestMemory memory;
+    std::fill(memory.rom.begin(), memory.rom.end(), 0xFF);
+    std::copy_n(pio_worker_code, sizeof(pio_worker_code),
+                memory.rom.begin() + 0x8000u + pio_worker_base);
+    memory.rom[0xFFFF] = 0x6F;
+    SuperFx fx;
+    fx.init(fx3_config, make_test_backend(memory));
+    fx.cpu_write(0x7037, 0x20);
+    fx.cpu_write(0x7039, 1);
+    fx.cpu_write(0x7034, 1);
+    fx.cpu_write(0x701E, static_cast<uint8_t>(pio_worker_base));
+    fx.cpu_write(0x701F, static_cast<uint8_t>(pio_worker_base >> 8));
+    const auto heartbeat = [&] {
+        return unsigned(memory.ram[0x802]) | (unsigned(memory.ram[0x803]) << 8);
+    };
+    fx.run_unlimited(256);
+    test_require(fx.running() && memory.ram[0x804] == 0x6F && memory.ram[0x805] == 0,
+                 "PIO worker failed to run/read ROM");
+    const unsigned previous = heartbeat();
+    fx.run_unlimited(256);
+    test_require(fx.running() && heartbeat() != previous, "PIO worker heartbeat stalled");
+    memory.ram[0x800] = 1;
+    for (unsigned i = 0; i < 16 && fx.running(); ++i)
+        fx.run_unlimited(64);
+    test_require(!fx.running() && fx.cpu_read(0x701E) == 0 && fx.cpu_read(0x701F) == 0,
+                 "PIO worker failed to stop on CPU request");
+    std::puts("PIO worker: PASS (ROM, heartbeat, stop)");
 }

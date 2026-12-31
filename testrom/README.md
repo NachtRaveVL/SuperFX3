@@ -35,6 +35,14 @@ Add `--firmware-bin build/superfx3.bin` to produce a combined QSPI image at the 
 
 The suite covers GSU opcode families and representative ALT variants, branch conditions, operands, registers, ROM buffering, RAM, cache/control flow, PLOT/RPIX, FX3 commands including exact ALT1+MERGE, and ALT3+STOP durable save. A/V checks validate the SD-to-HDMA and decoded-video page interfaces; they do not test SPC or PPU output.
 
+## PIO stress
+
+START includes six required PIO modes and optional SD contention. Each mode verifies 1 MiB in 16 KiB blocks across both SRAM banks. DMA runs in both directions through the SNES WRAM port; the concurrent GSU executes ROM reads and updates a private heartbeat. Guards and independent bank anchors catch unintended writes.
+
+Select PIO / CONTINUOUS STRESS for repeated required modes; hold B to stop after the current block. Results report verified KiB, batch frames, goodput in MiB/s, and first error (bank, byte address, expected/actual word). Goodput includes software verification; it is not raw PIO latency.
+
+Regenerate the SD fixtures for the longer stress workload. An absent/unmountable SD volume skips SD contention only.
+
 ## Validation
 
 ```sh
