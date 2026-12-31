@@ -10,6 +10,7 @@
 
 #include <cstring>
 
+/// Controlled interpreter access for the translated execution ABI.
 struct FxAotAccess {
     static SuperFx& core(void* context) { return *static_cast<SuperFx*>(context); }
 

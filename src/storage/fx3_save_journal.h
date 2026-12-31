@@ -23,23 +23,26 @@ constexpr uint32_t SLOT_COUNT = fx3_qspi::SAVE_SIZE / SLOT_SIZE;
 
 static_assert((PAYLOAD_SIZE & (fx3_qspi::FLASH_PAGE_SIZE - 1u)) == 0,
               "The FX3 save snapshot must be flash-page aligned.");
-static_assert(SLOT_COUNT == 4 && SLOT_COUNT * SLOT_SIZE == fx3_qspi::SAVE_SIZE,
-              "Exactly four complete save slots must fill the production save partition.");
+static_assert(SLOT_SIZE == fx3_qspi::SAVE_SLOT_SIZE);
 
+/// Bounded QSPI read/erase/program interface for the save journal.
 struct QspiFlash {
-    void* context;                         ///< Opaque context supplied to the callbacks.
-    const uint8_t* bytes;                  ///< XIP/read-only view of the complete QSPI device.
-    uint32_t size;                         ///< Size of the QSPI view in bytes.
+    void* context;                                                      ///< Opaque context supplied to the callbacks.
+    const uint8_t* bytes;                                               ///< XIP/read-only view of the complete QSPI device.
+    uint32_t size;                                                      ///< Size of the QSPI view in bytes.
 
-    bool (*erase)(void* context, uint32_t offset, uint32_t size); ///< Erases aligned sectors.
+    bool (*erase)(void* context, uint32_t offset, uint32_t size);       ///< Erases aligned sectors.
     bool (*program)(void* context, uint32_t offset, const uint8_t* data,
-                    uint32_t size);        ///< Programs aligned whole pages.
+                    uint32_t size);                                     ///< Programs aligned whole pages.
+    uint32_t save_offset = 0;                                           ///< First journal byte address.
+    uint32_t save_size = 0;                                             ///< Journal capacity in bytes.
 };
 
+/// Location and sequence of a verified committed SRAM snapshot.
 struct Record {
-    bool valid;                            ///< True when a committed CRC-valid record exists.
-    uint32_t sequence;                     ///< Monotonic sequence stored by the newest record.
-    uint32_t slot;                         ///< Physical journal slot containing the record.
+    bool valid;                                                         ///< True when a committed CRC-valid record exists.
+    uint32_t sequence;                                                  ///< Monotonic sequence stored by the newest record.
+    uint32_t slot;                                                      ///< Physical journal slot containing the record.
 };
 
 /// Returns the newest committed, CRC-valid record in the QSPI save journal.

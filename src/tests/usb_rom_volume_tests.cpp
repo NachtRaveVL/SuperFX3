@@ -138,6 +138,19 @@ int main() {
     test_require(volume.write(89, block.data(), block.size()) && volume.eject() &&
                      sink.type == UsbRomFileType::Raw,
                  "ROM eject did not select the raw physical-image path");
+    volume.set_fault("ROM write protection enabled.", true);
+    test_require(volume.read_only() && volume.read(0, block.data(), block.size()) &&
+                 std::memcmp(block.data() + 43, "FX3LOCKED  ", 11) == 0,
+                 "write-protected volume label is incorrect");
+    const std::array<uint8_t, 4> locked_serial{block[39], block[40], block[41], block[42]};
+    test_require(volume.read(65, block.data(), block.size()) &&
+                 std::memcmp(block.data(), "FX3LOCKED  ", 11) == 0 &&
+                 !volume.write(89, block.data(), block.size()),
+                 "locked volume accepted a write or disagreed with the boot label");
+    volume.set_capacity(UsbRomVolume::MAX_CAPACITY);
+    test_require(volume.read(0, block.data(), block.size()) && !volume.read_only() &&
+                 std::memcmp(block.data() + 39, locked_serial.data(), 4) != 0,
+                 "changed volume label reused the FAT serial");
     std::puts("usb_rom_volume_tests: PASS");
     return 0;
 }

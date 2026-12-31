@@ -62,6 +62,10 @@ static void init_bus(SuperFx& fx, TestMemory& memory, const FxConfig& config) {
     fx.init(config, backend);
     fx_sync_init(fx, backend);
     snes_bus_init();
+    test_require(sdk_test::gpio_pullup[SNES_ROM_RD_N_PIN] &&
+                 sdk_test::gpio_pullup[SNES_ROM_WR_N_PIN] &&
+                 sdk_test::gpio_pullup[SNES_I_RD_N_PIN] &&
+                 sdk_test::gpio_pullup[SNES_I_WR_N_PIN], "weak strobe pull-ups missing");
     snes_pio_set_rom_map(SnesRomMap::Fx3Physical);
     sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
     test_require(snes_bus_start(fx) == nullptr, "SNES bus initialization failed");

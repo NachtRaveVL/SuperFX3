@@ -31,21 +31,6 @@ def run(*args: str, ok: bool = True) -> subprocess.CompletedProcess[bytes]:
 
 
 def main() -> None:
-    layout = LAYOUT.read_text()
-    required_layout = [
-        "constexpr uint32_t FLASH_SIZE = 4u * 1024u * 1024u;",
-        "constexpr uint32_t FIRMWARE_OFFSET = 0u;",
-        "constexpr uint32_t FIRMWARE_SIZE = 496u * 1024u;",
-        "constexpr uint32_t SAVE_OFFSET = FIRMWARE_OFFSET + FIRMWARE_SIZE;",
-        "constexpr uint32_t SAVE_SIZE = 528u * 1024u;",
-        "constexpr uint32_t FX_CODE_OFFSET = SAVE_OFFSET + SAVE_SIZE;",
-        "constexpr uint32_t FX_CODE_SIZE = 3u * 1024u * 1024u;",
-        "FX_CODE_OFFSET + FX_CODE_SIZE == FLASH_SIZE",
-    ]
-    for token in required_layout:
-        if token not in layout:
-            fail(f"C++ QSPI layout is missing {token}")
-
     with tempfile.TemporaryDirectory() as temp_dir:
         temp = Path(temp_dir)
         firmware = temp / "firmware.bin"
@@ -68,8 +53,18 @@ def main() -> None:
         if data[0x100004:0x100100] != b"\xFF" * 0xFC:
             fail("unused FX ROM space was not padded with 0xFF")
 
-        run(str(firmware), str(rom), str(temp / "bad-size.bin"),
-            "--flash-size", "8M", ok=False)
+        for size, nor, offset in (("512K", "8M", 392 * 1024),
+                                   ("8M", "1M", 7 * 1024 * 1024),
+                                   ("16M", "8M", 8 * 1024 * 1024),
+                                   ("32M", "16M", 1024 * 1024)):
+            run(str(firmware), str(rom), str(image), "--flash-size", size,
+                "--nor-size", nor, "--rom-offset", str(offset))
+            data = image.read_bytes()
+            if data[offset:offset + 4] != rom.read_bytes():
+                fail("variable layout did not place the ROM at its calculated offset")
+            if size == "32M" and data[16 * 1024 * 1024:] != b"\xFF" * (16 * 1024 * 1024):
+                fail("packer wrote outside the CS0 XIP window")
+        run(str(firmware), str(rom), str(image), "--flash-size", "3M", ok=False)
 
         overlap_fw = temp / "overlap.bin"
         overlap_fw.write_bytes(b"\xAA" * 0x7C000)
@@ -85,7 +80,9 @@ def main() -> None:
 
         oversized_rom = temp / "oversized.bin"
         oversized_rom.write_bytes(b"\x00" * (3 * 1024 * 1024 + 1))
-        run(str(firmware), str(oversized_rom), str(temp / "bad-rom.bin"), ok=False)
+        run(str(firmware), str(oversized_rom), str(image))
+        if len(image.read_bytes()) != 4 * 1024 * 1024:
+            fail("oversized ROM did not truncate to the available partition")
 
         run(str(firmware), str(rom), str(temp / "bad-offset.bin"),
             "--rom-offset", "0x101000", ok=False)

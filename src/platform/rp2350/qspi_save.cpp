@@ -34,9 +34,9 @@ std::atomic<bool> g_ok {true};
 bool g_have_save = false;
 
 bool save_range(uint32_t offset, uint32_t size, uint32_t alignment) {
-    return g_safe && offset >= fx3_qspi::SAVE_OFFSET &&
-        offset <= fx3_qspi::SAVE_OFFSET + fx3_qspi::SAVE_SIZE &&
-        size <= fx3_qspi::SAVE_OFFSET + fx3_qspi::SAVE_SIZE - offset &&
+    return g_safe && offset >= fx3_qspi::layout().save_offset &&
+        offset <= fx3_qspi::layout().save_offset + fx3_qspi::layout().save_size &&
+        size <= fx3_qspi::layout().save_offset + fx3_qspi::layout().save_size - offset &&
         (offset % alignment) == 0 && (size % alignment) == 0;
 }
 
@@ -61,8 +61,8 @@ bool __not_in_flash_func(program)(void*, uint32_t offset, const uint8_t* data, u
 }
 
 fx3_save::QspiFlash flash() {
-    return {nullptr, reinterpret_cast<const uint8_t*>(XIP_BASE), fx3_qspi::FLASH_SIZE,
-            erase, program};
+    return {nullptr, reinterpret_cast<const uint8_t*>(XIP_BASE), fx3_qspi::layout().flash_size,
+            erase, program, fx3_qspi::layout().save_offset, fx3_qspi::layout().save_size};
 }
 
 void save_snapshot(void*) {

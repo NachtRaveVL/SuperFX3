@@ -25,6 +25,7 @@ constexpr uint32_t WRITE_HOLD_CYCLES = 15;     // 100 ns
 constexpr uint32_t OUTPUT_DISABLE_CYCLES = 15; // 100 ns
 
 uint64_t cfi_write_pads = 0;
+bool boot_query = false;
 
 void local_control(uint8_t word) {
     gpio_put_masked64(SNES_LOCAL_CONTROL_MASK,
@@ -75,7 +76,9 @@ void write_byte(void*, uint32_t address, uint8_t data) {
     // Abort may reset the NOR after SNES presence changes, but only while
     // translators remain isolated. Ordinary programming still requires USB mode.
     const bool isolated_reset = snes_bus_local_mode() && address == 0 && data == 0xF0;
-    if (!snes_bus_usb_mode() && !isolated_reset)
+    const bool isolated_query = boot_query && snes_bus_local_mode() &&
+        address == 0xAAu && data == 0x98u;
+    if (!snes_bus_usb_mode() && !isolated_reset && !isolated_query)
         return;
     local_control(SNES_CONTROL_STANDALONE);
     // Ensure NOR outputs are high-Z before MCU takes the data bus.
@@ -152,4 +155,22 @@ ParallelRomContinuity check_continuity(void*) {
 
 ParallelRomBus parallel_rom_gpio_bus() {
     return {nullptr, read_byte, write_byte, time_us, nullptr, delay_us, check_continuity, available};
+}
+
+uint32_t parallel_rom_gpio_boot_capacity() {
+    if (!snes_bus_local_mode())
+        return 0;
+    // Only the two non-destructive commands are permitted before USB owns the bus.
+    boot_query = true;
+    write_byte(nullptr, 0, 0xF0);
+    delay_us(nullptr, 50);
+    write_byte(nullptr, 0xAAu, 0x98);
+    delay_us(nullptr, 10);
+    const bool signature = read_cycle(0x20u) == 'Q' &&
+        read_cycle(0x22u) == 'R' && read_cycle(0x24u) == 'Y';
+    const uint8_t exponent = signature ? read_cycle(0x4Eu) : 0;
+    write_byte(nullptr, 0, 0xF0);
+    delay_us(nullptr, 50);
+    boot_query = false;
+    return exponent >= 20u && exponent <= 24u ? 1u << exponent : 0u;
 }

@@ -9,14 +9,20 @@
 
 #include <stdint.h>
 
-// Core 1 only, read-only FAT16/FAT32 source for /audio/XXXX.brr.
+/// Mounts optional read-only FAT media on demand.
 bool sd_audio_mount();
+/// Selects an audio asset without disturbing the video cursor.
 bool sd_audio_open(const char* path);
+/// Reads bounded bytes from the audio cursor.
 int32_t sd_audio_read(uint8_t* data, uint32_t size);
+/// Releases the audio cursor without unmounting shared media.
 void sd_audio_close();
 
-// Independent video cursor; both readers share the same read-only mounted volume.
+/// Selects a video asset without disturbing the audio cursor.
 bool sd_video_open(const char* path);
+/// Reuses the shared read-only FAT volume.
 bool sd_video_mount();
+/// Reads bounded bytes from the video cursor.
 int32_t sd_video_read(uint8_t* data, uint32_t size);
+/// Releases the video cursor without unmounting shared media.
 void sd_video_close();

@@ -8,6 +8,8 @@
 #include <atomic>
 
 #include "fx_sync.h"
+#include "fx/fx_timing.h"
+#include "pico/stdlib.h"
 #include "snes_pio.h"
 #include "qspi_bus.h"
 #include "fx_backend.h"
@@ -16,17 +18,20 @@
 #include "pico.h"
 #include "pico/sync.h"
 
-static constexpr uint32_t FX_SYNC_COMMAND_COUNT = 256; ///< Entries in the cross-core command ring.
-static constexpr uint32_t FX_SYNC_COMMAND_MASK = FX_SYNC_COMMAND_COUNT - 1; ///< Wrap mask for command-ring indices.
+static constexpr uint32_t FX_SYNC_COMMAND_COUNT = 256;                  ///< Entries in the cross-core command ring.
+/// Wrap mask for command-ring indices.
+static constexpr uint32_t FX_SYNC_COMMAND_MASK = FX_SYNC_COMMAND_COUNT - 1;
 
-static constexpr uint32_t FX_SYNC_ACCESS_ROM = 1u << 0; ///< Published SNES ROM-access permission bit.
-static constexpr uint32_t FX_SYNC_ACCESS_RAM = 1u << 1; ///< Published SNES RAM-access permission bit.
+static constexpr uint32_t FX_SYNC_ACCESS_ROM = 1u << 0;                 ///< Published SNES ROM-access permission bit.
+static constexpr uint32_t FX_SYNC_ACCESS_RAM = 1u << 1;                 ///< Published SNES RAM-access permission bit.
 
+/// Mutations that must be serialized at a core-1 instruction boundary.
 enum class FxSyncCommandType : uint8_t {
     CpuWrite,                          // Forward a captured SNES CPU write to the FX core.
     Reset                              // Reset the FX core state.
 };
 
+/// One cross-core mutation; no shared FxState writes while the GSU runs.
 struct FxSyncCommand {
     uint16_t addr;                     // SNES register/address associated with the command.
     uint8_t value;                     // Data byte written by the SNES CPU.
@@ -211,10 +216,15 @@ bool fx_sync_core1_service() {
         }
     }
 
-    // FIXME: Add real SNES clock timing before treating FX1/FX2 execution as cycle-accurate.
-    // The RP2350 service loop has no master-clock timestamp to feed run_accurate(). FX3 is
-    // intentionally using Unlimited timing, but legacy timing modes are not validated yet.
-    if (g_fx->running()) {
+    if (g_fx->config().timing == FxTiming::Accurate)
+        g_fx->run_realtime(time_us_32(),
+#if SUPERFX3_PAL
+                           fx_timing::PAL_MASTER_HZ
+#else
+                           fx_timing::NTSC_MASTER_HZ
+#endif
+        );
+    else if (g_fx->running()) {
 #if SUPERFX3_AOT
         g_fx->run_unlimited(g_fx->aot_enabled() ? 16u : 1u);
 #else

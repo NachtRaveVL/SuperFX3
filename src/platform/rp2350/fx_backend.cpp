@@ -11,14 +11,13 @@
 #include "snes_bus.h"
 
 #include "hardware/regs/addressmap.h"
+#include "hardware/flash.h"
+#include "hardware/sync.h"
 #include "pico.h"
 
 #ifndef PICO_FLASH_SIZE_BYTES
-#error "PICO_FLASH_SIZE_BYTES must describe the RP2350 QSPI flash size"
+#error "PICO_FLASH_SIZE_BYTES must describe the SDK flash access limit"
 #endif
-
-static_assert(PICO_FLASH_SIZE_BYTES == fx3_qspi::FLASH_SIZE,
-              "The production SuperFX3 layout requires the 4 MiB W25Q32 QSPI device.");
 
 extern "C" const uint8_t __flash_binary_end;
 
@@ -28,9 +27,21 @@ void fx3_aot_rom_changed() { g_rom_generation.fetch_add(1, std::memory_order_acq
 static uint32_t fx_rom_generation(void*) { return g_rom_generation.load(std::memory_order_acquire); }
 #endif
 
-bool fx3_qspi_rom_init(Rp2350FxBackendContext& context) {
-    const uintptr_t rom_start = static_cast<uintptr_t>(XIP_BASE) + fx3_qspi::FX_CODE_OFFSET;
-    const uintptr_t save_start = static_cast<uintptr_t>(XIP_BASE) + fx3_qspi::SAVE_OFFSET;
+bool fx3_qspi_rom_init(Rp2350FxBackendContext& context, uint32_t nor_size) {
+    // JEDEC density is log2(bytes); SFDP-compatible SPI NOR devices use this encoding.
+    uint8_t command[4] = {0x9F, 0, 0, 0};
+    uint8_t response[4]{};
+    // Startup has not launched core 1; mask local interrupts while XIP is suspended.
+    const uint32_t irq_state = save_and_disable_interrupts();
+    flash_do_cmd(command, response, sizeof(command));
+    restore_interrupts(irq_state);
+    if (!response[1] || response[1] == 0xFF || response[3] < 19u || response[3] > 25u)
+        return false;
+    const uint32_t physical_size = 1u << response[3];
+    if (!fx3_qspi::configure(physical_size, nor_size, PICO_FLASH_SIZE_BYTES))
+        return false;
+    const uintptr_t rom_start = static_cast<uintptr_t>(XIP_BASE) + fx3_qspi::layout().rom_offset;
+    const uintptr_t save_start = static_cast<uintptr_t>(XIP_BASE) + fx3_qspi::layout().save_offset;
     const uintptr_t firmware_end = reinterpret_cast<uintptr_t>(&__flash_binary_end);
 
     // Firmware, the save journal, and FX-visible ROM share the primary QSPI device.
@@ -40,17 +51,20 @@ bool fx3_qspi_rom_init(Rp2350FxBackendContext& context) {
         return false;
 
     context.rom = reinterpret_cast<const uint8_t*>(rom_start);
-    context.rom_size = fx3_qspi::FX_CODE_SIZE;
+    context.rom_size = fx3_qspi::layout().rom_size;
+    context.rom_mirror_size = context.rom_size == nor_size ? nor_size : 0u;
     return true;
 }
 
 // Reads one byte from the linear GSU-visible ROM reserved in primary QSPI flash.
 uint8_t __not_in_flash_func(fx3_qspi_rom_read)(void* context, uint32_t offset) {
     auto* ctx = static_cast<Rp2350FxBackendContext*>(context);
-    if (!ctx || !ctx->rom || offset >= ctx->rom_size)
+    if (!ctx || !ctx->rom)
         return 0xFF;
-
-    return ctx->rom[offset];
+    // Mirror a complete small NOR image; never mistake a truncated prefix for a complete image.
+    if (ctx->rom_mirror_size)
+        offset &= ctx->rom_mirror_size - 1u;
+    return offset < ctx->rom_size ? ctx->rom[offset] : 0xFF;
 }
 
 // Forwards a linear core ROM offset to the configured FX-ROM backend.

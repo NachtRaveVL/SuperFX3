@@ -10,12 +10,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/// Upload formats selected from the final directory entry.
 enum class UsbRomFileType : uint8_t {
     Sfc,
     Smc,
     Raw,
 };
 
+/// Staging callbacks separating FAT emulation from flash installation.
 struct UsbRomSink {
     void* context;
     // Begin block staging before directory metadata exists. Type is selected at eject.
@@ -27,6 +29,7 @@ struct UsbRomSink {
     bool (*flush)(void* context);
 };
 
+/// Virtual FAT disk for one ROM upload or read-only diagnostics.
 class UsbRomVolume {
 public:
     static constexpr uint32_t BLOCK_SIZE = 512;
@@ -40,17 +43,29 @@ public:
     // alongside a full device image. Never advertise unstorable data sectors.
     static constexpr uint32_t MAX_BLOCK_COUNT = FIRST_UPLOAD_BLOCK + MAX_STAGING_PAGES * 8u;
 
+    /// Binds the virtual disk to a streaming sink without allocating ROM storage.
     explicit UsbRomVolume(const UsbRomSink& sink);
+    /// Seeds per-mount FAT identity to prevent stale host volume metadata.
+    void seed_serial(uint32_t seed) { serial_ = seed; }
+    /// Rebuilds FAT geometry to match the verified NOR capacity.
     void set_capacity(uint32_t capacity);
     /// Mount a virtual read-only diagnostic volume; text must outlive the mount.
-    void set_fault(const char* diagnostic);
+    void set_fault(const char* diagnostic, bool locked = false);
+    /// Prevents any sink operation when diagnostics are mounted.
     bool read_only() const { return fault_readme_ != nullptr; }
+    /// Clears host FAT state and rotates the per-mount serial.
     void reset();
+    /// Serves virtual FAT sectors without accessing the upload sink in fault mode.
     bool read(uint32_t lba, uint8_t* data, size_t size) const;
+    /// Rejects writes outside valid disk bounds or after ejection.
     bool write(uint32_t lba, const uint8_t* data, size_t size);
+    /// Flushes staged data before acknowledging host cache synchronization.
     bool flush();
+    /// Commits the host directory and page order before installation.
     bool eject();
+    /// Prevents host writes after the completed upload was handed off.
     bool ejected() const { return completion_sent_; }
+    /// Returns the advertised disk capacity in 512-byte blocks.
     uint32_t block_count() const { return block_count_; }
 
 private:
@@ -63,7 +78,9 @@ private:
     static constexpr uint32_t DATA_START = ROOT_START + ROOT_SECTORS;
     static constexpr uint32_t README_CLUSTER = 2;
 
+    /// Encodes FAT12 or FAT16 cluster links without exceeding the stored table.
     void set_fat_entry(uint16_t cluster, uint16_t value);
+    /// Decodes cluster links for validating the host allocation chain.
     uint16_t fat_entry(uint16_t cluster) const;
 
     UsbRomSink sink_;
@@ -81,4 +98,8 @@ private:
     bool sink_started_ = false;
     bool completion_sent_ = false;
     const char* fault_readme_ = nullptr;
+    bool locked_ = false;
+    /// Keeps boot-sector and root-directory labels identical.
+    const char* label() const { return locked_ ? "FX3LOCKED  " : read_only() ? "FX3FAILED  " : "SUPERFX3   "; }
+    uint32_t serial_ = 0x46583300u;
 };

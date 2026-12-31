@@ -7,8 +7,9 @@
 
 #pragma once
 
-// Exclusive full-screen video ownership, acquired only with the GSU stopped.
+/// Grants video exclusive RAM ownership only while the GSU is stopped.
 bool fx_sync_video_acquire();
+/// Returns framebuffer ownership to the GSU after host DMA stops.
 void fx_sync_video_release();
 
 #include <stdint.h>
@@ -42,13 +43,20 @@ uint8_t fx_sync_blocked_rom_value(uint32_t addr);
 /// Resets immediately or queues reset for core 1 when it owns the SuperFX state.
 /// @return True when reset was applied or successfully queued, or false when the command queue is full.
 bool fx_sync_reset();
+/// True when core 0 can safely own stopped processor state.
 bool fx_sync_idle();
 
-// Live SD window: core 1 is between instructions and core 0 serves only SRAM paths.
+/// Transfers state ownership before the live SD window disables XIP.
 bool fx_sync_sd_begin();
+/// Serves registers through the SRAM-only SD service path.
 uint8_t fx_sync_sd_cpu_read(uint16_t addr);
+/// Queues CPU writes while core 1 cannot execute guest instructions.
 bool fx_sync_sd_cpu_write(uint16_t addr, uint8_t value);
+/// Serves shared RAM while the XIP bus belongs to SD.
 uint8_t fx_sync_sd_ram_read(uint32_t addr);
+/// Preserves active video pages during live SD service.
 void fx_sync_sd_ram_write(uint32_t addr, uint8_t value);
+/// Queues reset and cancels SD so reset cannot be lost during XIP suspension.
 void fx_sync_sd_reset();
+/// Applies deferred mutations after XIP returns, without running guest code.
 void fx_sync_sd_drain_writes();

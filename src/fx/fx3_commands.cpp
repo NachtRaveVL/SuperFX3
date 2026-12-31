@@ -7,6 +7,7 @@
 
 #include "fx_core.h"
 
+/// Guest MERGE extension identifiers.
 enum class Fx3Command : uint16_t {
     ChunkyToPlanarA = 0,
     ChunkyToPlanarB = 1,

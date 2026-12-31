@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 
+/// Host commands accepted by the asynchronous audio service.
 enum class Fx3AudioCommand : uint8_t {
     Stop,
     Play,
@@ -16,6 +17,7 @@ enum class Fx3AudioCommand : uint8_t {
     Resume,
 };
 
+/// Playback phases exposed to the host without blocking the cartridge bus.
 enum class Fx3AudioStatus : uint8_t {
     Idle,
     Opening,
@@ -28,6 +30,7 @@ enum class Fx3AudioStatus : uint8_t {
     Paused,
 };
 
+/// Recoverable audio errors reported through MMIO.
 enum class Fx3AudioError : uint8_t {
     None,
     Unavailable,
@@ -40,6 +43,7 @@ enum class Fx3AudioError : uint8_t {
     FifoUnderrun,
 };
 
+/// Host-side feedback used to account for missed audio deadlines.
 enum class Fx3AudioEvent : uint8_t {
     PageMissed = 1,
     PacketMissed,
@@ -47,6 +51,7 @@ enum class Fx3AudioEvent : uint8_t {
     SpcOverrun,
 };
 
+/// Storage adapter separating playback from the optional SD filesystem.
 struct Fx3AudioSource {
     void* context = nullptr;
     bool (*open)(void* context, uint16_t asset_id) = nullptr;
@@ -70,6 +75,7 @@ constexpr uint32_t HDMA_PAGE_SIZE = 1024;
 constexpr uint8_t NO_PAGE = 0xFF;
 constexpr uint8_t PAL_RATE = 1; // Flags bit 0: 50 Hz HDMA cadence, still 16 kHz BRR.
 
+/// Audio MMIO offsets relative to the register window.
 enum Register : uint8_t {
     Command = 0x00,
     AssetIdLow = 0x01,
@@ -85,6 +91,7 @@ enum Register : uint8_t {
     CounterBase = 0x10,
 };
 
+/// Counters exposed as bounded host diagnostics.
 enum Counter : uint8_t {
     SdReads,
     SdBytes,
@@ -99,15 +106,22 @@ enum Counter : uint8_t {
 };
 }
 
-// Initialize before either core services the cartridge bus.
+/// Initializes the source before either core services MMIO.
 void fx3_audio_init(const Fx3AudioSource& source);
+/// Services bounded playback work on core 1.
 void fx3_audio_task();
+/// Defers stream cancellation to its owning core.
 void fx3_audio_request_reset();
 
+/// Identifies audio registers before ordinary GSU decode.
 bool fx3_audio_mmio_address(uint32_t address);
+/// Identifies immutable HDMA data within the reserved bank.
 bool fx3_audio_hdma_address(uint32_t address);
+/// Returns host-visible status without waiting on SD.
 uint8_t fx3_audio_host_read(uint16_t address);
 // At VBlank, report queued SPC segments, then claim one page (or release with NO_PAGE).
 // Never reuse an ACTIVE table next frame; use HDMA_EMPTY when no page is offered.
+/// Queues commands and records host DMA ownership at VBlank.
 void fx3_audio_host_write(uint16_t address, uint8_t value);
+/// Serves immutable page bytes while the SNES performs DMA.
 uint8_t fx3_audio_hdma_read(uint16_t address);

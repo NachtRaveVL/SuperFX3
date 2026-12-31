@@ -12,7 +12,9 @@
 namespace {
 std::atomic<uint8_t> g_asset_low {0}, g_asset_high {0}, g_status {0}, g_error {0};
 std::atomic<bool> g_locked {false};
+/// Ownership phases preventing DMA from observing a partially built page.
 enum class PageState : uint8_t { Free, Building, Ready, Active };
+/// Video page metadata; pixel data resides in existing shared RAM.
 struct Page {
     std::atomic<PageState> state {PageState::Free};
     uint32_t pts = 0, duration = 0, number = 0;

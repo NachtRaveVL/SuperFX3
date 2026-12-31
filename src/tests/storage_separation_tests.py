@@ -20,18 +20,16 @@ def reject(source: str, token: str, message: str) -> None:
 def main() -> None:
     layout = (ROOT / "storage" / "fx3_qspi_layout.h").read_text()
     require(layout, "FIRMWARE_OFFSET = 0u", "QSPI firmware partition is not fixed at zero")
-    require(layout, "SAVE_OFFSET = FIRMWARE_OFFSET + FIRMWARE_SIZE",
-            "QSPI save partition does not follow firmware")
-    require(layout, "FX_CODE_OFFSET = SAVE_OFFSET + SAVE_SIZE",
-            "QSPI FX ROM partition does not follow saves")
-    require(layout, "FX_CODE_OFFSET + FX_CODE_SIZE == FLASH_SIZE",
-            "QSPI partitions do not cover exactly one W25Q32")
+    require(layout, "rom_offset == save_offset + save_size",
+            "ROM must follow the complete save partition")
+    require(layout, "rom_offset + rom_size == flash_size",
+            "ROM may not cross the XIP-accessible flash boundary")
 
     save = (ROOT / "storage" / "fx3_save_journal.cpp").read_text()
     save_header = (ROOT / "storage" / "fx3_save_journal.h").read_text()
     require(save_header, "struct QspiFlash", "save backend is not explicitly QSPI")
-    require(save, "fx3_qspi::SAVE_OFFSET", "save journal is not based in QSPI save space")
-    require(save, "fx3_qspi::SAVE_SIZE", "save journal is not bounded to QSPI save space")
+    require(save, "flash.save_offset", "save journal is not based in QSPI save space")
+    require(save, "flash.save_size", "save journal is not bounded to QSPI save space")
     reject(save, "ParallelRom", "save journal references the external parallel ROM")
 
     reject(save_header, "set_busy_irq", "QSPI journal exposes a busy-IRQ API")

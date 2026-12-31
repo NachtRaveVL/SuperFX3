@@ -83,7 +83,18 @@ target_include_directories(superfx3 PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src/usb
 )
 
+option(SUPERFX3_ROM_WRITE_PROTECTED "Disable NOR and QSPI game ROM writes" OFF)
+option(SUPERFX3_PAL "Use PAL master clock for legacy GSU pacing" OFF)
+set(SUPERFX3_MIN_QSPI_SIZE_BYTES 524288 CACHE STRING "Minimum fitted QSPI capacity for firmware size check (bytes)")
+set(SUPERFX3_CHIP 3 CACHE STRING "Execution profile: 1=GSU1, 2=GSU2, 3=FX3")
+if(NOT SUPERFX3_CHIP MATCHES "^[123]$")
+    message(FATAL_ERROR "SUPERFX3_CHIP must be 1, 2 or 3")
+endif()
+
 target_compile_definitions(superfx3 PRIVATE
+    SUPERFX3_CHIP=${SUPERFX3_CHIP}
+    SUPERFX3_PAL=$<BOOL:${SUPERFX3_PAL}>
+    SUPERFX3_ROM_WRITE_PROTECTED=$<BOOL:${SUPERFX3_ROM_WRITE_PROTECTED}>
     PARAM_ASSERTIONS_ENABLED_HARDWARE_PIO=0
     PICO_NO_RAM_VECTOR_TABLE=0
 )
@@ -187,6 +198,7 @@ add_custom_command(
             ${CMAKE_CURRENT_LIST_DIR}/src/tools/check_firmware_size.py
             ${CMAKE_CURRENT_BINARY_DIR}/superfx3.bin
             $<TARGET_FILE:superfx3>
+            --flash-size "${SUPERFX3_MIN_QSPI_SIZE_BYTES}"
     COMMENT "Checking SuperFX3 firmware size"
     VERBATIM
 )

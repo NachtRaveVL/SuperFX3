@@ -11,3 +11,6 @@
 
 /// Programs one SRAM-backed sector of the FX partition during USB installation.
 bool qspi_rom_program(void* context, uint32_t offset, const uint8_t* data, uint32_t size);
+
+/// Returns the writable game-ROM capacity in bytes, excluding firmware and saves.
+uint32_t qspi_rom_capacity(void* context);

@@ -42,8 +42,8 @@ bool range_valid(const QspiFlash& flash, uint32_t offset, uint32_t size) {
     return flash.bytes && offset <= flash.size && size <= flash.size - offset;
 }
 
-uint32_t slot_offset(uint32_t slot) {
-    return fx3_qspi::SAVE_OFFSET + slot * SLOT_SIZE;
+uint32_t slot_offset(const QspiFlash& flash, uint32_t slot) {
+    return flash.save_offset + slot * SLOT_SIZE;
 }
 
 bool erased(const uint8_t* data, uint32_t size) {
@@ -58,8 +58,8 @@ bool newer(uint32_t lhs, uint32_t rhs) {
     return static_cast<int32_t>(lhs - rhs) > 0;
 }
 
-bool valid_record(const QspiFlash& flash, uint32_t slot, Record& record) {
-    const uint32_t offset = slot_offset(slot);
+bool valid_record(const QspiFlash& flash, uint32_t slot, Record& record, bool check_crc = true) {
+    const uint32_t offset = slot_offset(flash, slot);
     if (!range_valid(flash, offset, HEADER_SIZE + PAYLOAD_SIZE))
         return false;
 
@@ -74,7 +74,7 @@ bool valid_record(const QspiFlash& flash, uint32_t slot, Record& record) {
     }
 
     const uint8_t* payload = header + HEADER_SIZE;
-    if (crc32(payload, PAYLOAD_SIZE) != read_u32(header + CRC_OFFSET))
+    if (check_crc && crc32(payload, PAYLOAD_SIZE) != read_u32(header + CRC_OFFSET))
         return false;
 
     record = Record{true, read_u32(header + SEQUENCE_OFFSET), slot};
@@ -82,7 +82,7 @@ bool valid_record(const QspiFlash& flash, uint32_t slot, Record& record) {
 }
 
 bool slot_erased(const QspiFlash& flash, uint32_t slot) {
-    const uint32_t offset = slot_offset(slot);
+    const uint32_t offset = slot_offset(flash, slot);
     return range_valid(flash, offset, SLOT_SIZE) && erased(flash.bytes + offset, SLOT_SIZE);
 }
 
@@ -104,12 +104,24 @@ uint32_t crc32(const uint8_t* data, size_t size) {
 Record scan(const QspiFlash& flash) {
     Record newest{false, 0, 0};
 
-    for (uint32_t slot = 0; slot < SLOT_COUNT; ++slot) {
-        Record candidate{};
-        if (!valid_record(flash, slot, candidate))
-            continue;
-        if (!newest.valid || newer(candidate.sequence, newest.sequence))
-            newest = candidate;
+    if (flash.save_offset % fx3_qspi::FLASH_SECTOR_SIZE ||
+        !range_valid(flash, flash.save_offset, flash.save_size))
+        return newest;
+    // Scan only headers first so a full, large journal does not CRC every old payload.
+    Record upper{};
+    while (true) {
+        newest = {};
+        for (uint32_t slot = 0; slot < flash.save_size / SLOT_SIZE; ++slot) {
+            Record candidate{};
+            if (!valid_record(flash, slot, candidate, false) ||
+                (upper.valid && !newer(upper.sequence, candidate.sequence)))
+                continue;
+            if (!newest.valid || newer(candidate.sequence, newest.sequence))
+                newest = candidate;
+        }
+        if (!newest.valid || valid_record(flash, newest.slot, newest))
+            break;
+        upper = newest;
     }
 
     return newest;
@@ -124,7 +136,7 @@ bool restore(const QspiFlash& flash, uint8_t* destination, size_t destination_si
     if (!record.valid)
         return false;
 
-    const uint32_t payload_offset = slot_offset(record.slot) + HEADER_SIZE;
+    const uint32_t payload_offset = slot_offset(flash, record.slot) + HEADER_SIZE;
     std::memcpy(destination, flash.bytes + payload_offset, PAYLOAD_SIZE);
     if (restored_record)
         *restored_record = record;
@@ -134,32 +146,34 @@ bool restore(const QspiFlash& flash, uint8_t* destination, size_t destination_si
 bool append(const QspiFlash& flash, const uint8_t* snapshot, size_t snapshot_size,
             Record* written_record) {
     if (!snapshot || snapshot_size != PAYLOAD_SIZE || !flash.erase || !flash.program ||
-        !range_valid(flash, fx3_qspi::SAVE_OFFSET, fx3_qspi::SAVE_SIZE)) {
+        flash.save_offset % fx3_qspi::FLASH_SECTOR_SIZE ||
+        flash.save_size / SLOT_SIZE < 2u || !range_valid(flash, flash.save_offset, flash.save_size)) {
         return false;
     }
 
+    const uint32_t slot_count = flash.save_size / SLOT_SIZE;
     const Record previous = scan(flash);
-    const uint32_t first_slot = previous.valid ? (previous.slot + 1u) % SLOT_COUNT : 0u;
-    uint32_t target_slot = SLOT_COUNT;
+    const uint32_t first_slot = previous.valid ? (previous.slot + 1u) % slot_count : 0u;
+    uint32_t target_slot = slot_count;
 
-    for (uint32_t step = 0; step < SLOT_COUNT; ++step) {
-        const uint32_t slot = (first_slot + step) % SLOT_COUNT;
+    for (uint32_t step = 0; step < slot_count; ++step) {
+        const uint32_t slot = (first_slot + step) % slot_count;
         if (slot_erased(flash, slot)) {
             target_slot = slot;
             break;
         }
     }
 
-    if (target_slot == SLOT_COUNT) {
+    if (target_slot == slot_count) {
         // Reclaim only the next slot, never the newest committed snapshot.
         // SLOT_SIZE is sector-aligned, so an interrupted erase cannot damage it.
         target_slot = first_slot;
-        if (!flash.erase(flash.context, slot_offset(target_slot), SLOT_SIZE))
+        if (!flash.erase(flash.context, slot_offset(flash, target_slot), SLOT_SIZE))
             return false;
     }
 
     const uint32_t sequence = previous.valid ? previous.sequence + 1u : 0u;
-    const uint32_t offset = slot_offset(target_slot);
+    const uint32_t offset = slot_offset(flash, target_slot);
 
     // Payload first, header last. A reset or power loss before the final page
     // leaves no committed header, so the partially written slot is skipped.

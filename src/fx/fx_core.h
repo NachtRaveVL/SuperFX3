@@ -13,24 +13,27 @@
 #include "fx_aot.h"
 
 #ifdef SUPERFX3_TEST
+/// Test-only access to internal processor state.
 struct TestSuperFx;
 #endif
 
+/// Memory, IRQ and persistence callbacks shared by hardware and host tests.
 struct FxBackend {
-    void* context;                                           ///< Opaque context passed to each backend callback.
+    void* context;                                                      ///< Opaque context passed to each backend callback.
 
-    uint8_t (*rom_read)(void* context, uint32_t offset);     ///< Reads one byte from the linear GSU/FX ROM backend.
-    uint8_t (*cpu_rom_read)(void* context, uint32_t address); ///< Reads one byte using the SNES CPU-side ROM mapping.
-    uint8_t (*ram_read)(void* context, uint32_t address);    ///< Callback used to read a byte from CPU-visible FX SRAM.
+    uint8_t (*rom_read)(void* context, uint32_t offset);                ///< Reads one byte from the linear GSU/FX ROM backend.
+    uint8_t (*cpu_rom_read)(void* context, uint32_t address);           ///< Reads one byte using the SNES CPU-side ROM mapping.
+    uint8_t (*ram_read)(void* context, uint32_t address);               ///< Callback used to read a byte from CPU-visible FX SRAM.
 
-    void (*ram_write)(void* context, uint32_t address, uint8_t value); ///< Writes CPU-visible FX SRAM.
-    void (*set_irq)(void* context, bool asserted);           ///< Callback used to assert or release the GSU IRQ line.
-    bool (*save)(void* context) = nullptr;                  ///< Synchronously persists SRAM; returns after XIP and core lockout are restored.
+    void (*ram_write)(void* context, uint32_t address, uint8_t value);  ///< Writes CPU-visible FX SRAM.
+    void (*set_irq)(void* context, bool asserted);                      ///< Callback used to assert or release the GSU IRQ line.
+    bool (*save)(void* context) = nullptr;                              ///< Synchronously persists SRAM; returns after XIP and core lockout are restored.
 #if SUPERFX3_AOT
-    uint32_t (*rom_generation)(void* context) = nullptr;    ///< Changes before installed ROM is modified.
+    uint32_t (*rom_generation)(void* context) = nullptr;                ///< Changes before installed ROM is modified.
 #endif
 };
 
+/// Portable GSU execution core; platform access is isolated behind callbacks.
 class SuperFx {
 public:
     // Core control
@@ -46,6 +49,8 @@ public:
     void run(uint32_t snes_master_clock, uint32_t unlimited_budget);
     /// Advances GSU1/GSU2 against the supplied free-running SNES master-clock count.
     void run_accurate(uint32_t snes_master_clock);
+    /// Paces legacy execution against a monotonic microsecond clock without starving bus events.
+    void run_realtime(uint32_t now_us, uint32_t master_hz);
     /// Executes up to the requested number of instructions without wall-clock pacing.
     void run_unlimited(uint32_t instruction_budget);
     /// Executes the currently prefetched opcode and advances R15 when the instruction did not change it.
@@ -54,7 +59,9 @@ public:
 #if SUPERFX3_AOT
     /// Enables a matching ROM-specific module while stopped; otherwise uses the interpreter.
     bool configure_aot(const FxAotModule* module);
+    /// True only while the native module still matches the installed ROM.
     bool aot_enabled() const;
+    /// Installs a boundary callback so native slices cannot starve queued bus events.
     void set_aot_yield(bool (*yield)(void*)) { aot_yield_ = yield; }
 #endif
 
@@ -102,33 +109,37 @@ private:
 
     // Core state
 
-    FxConfig config_{};                     ///< Active hardware and timing configuration.
-    FxBackend backend_{};                   ///< Memory and IRQ interface.
-    FxState state_{};                       ///< Complete mutable processor state.
+    FxConfig config_{};                                                 ///< Active hardware and timing configuration.
+    FxBackend backend_{};                                               ///< Memory and IRQ interface.
+    FxState state_{};                                                   ///< Complete mutable processor state.
 
 #if SUPERFX3_AOT
-    const FxAotModule* aot_ = nullptr;       ///< Native module verified against the installed FX ROM.
-    uint32_t aot_generation_ = 0;           ///< ROM generation checked during identity verification.
-    bool (*aot_yield_)(void*) = nullptr;     ///< Requests a host boundary before the next instruction.
+    const FxAotModule* aot_ = nullptr;                                  ///< Native module verified against the installed FX ROM.
+    uint32_t aot_generation_ = 0;                                       ///< ROM generation checked during identity verification.
+    bool (*aot_yield_)(void*) = nullptr;                                ///< Requests a host boundary before the next instruction.
 #endif
 
     // Program cache
 
-    uint8_t cache_[512]{};                  ///< 512-byte GSU instruction cache.
-    bool cache_valid_[32]{};                ///< Valid flag for each 16-byte cache line.
+    uint8_t cache_[512]{};                                              ///< 512-byte GSU instruction cache.
+    bool cache_valid_[32]{};                                            ///< Valid flag for each 16-byte cache line.
 
     // Execution state
 
-    bool r15_changed_ = false;              ///< Prevents the normal PC increment after an explicit R15 write.
-    bool wait_for_rom_access_ = false;      ///< Core is stalled until GSU ROM access is granted.
-    bool wait_for_ram_access_ = false;      ///< Core is stalled until GSU RAM access is granted.
-    bool stopped_ = true;                   ///< Core is currently halted or waiting on an external condition.
+    bool r15_changed_ = false;                                          ///< Prevents the normal PC increment after an explicit R15 write.
+    bool wait_for_rom_access_ = false;                                  ///< Core is stalled until GSU ROM access is granted.
+    bool wait_for_ram_access_ = false;                                  ///< Core is stalled until GSU RAM access is granted.
+    bool stopped_ = true;                                               ///< Core is currently halted or waiting on an external condition.
 
     // Accurate timing state
 
-    bool timing_initialized_ = false;       ///< Indicates whether the master-clock timing baseline has been established.
-    uint32_t last_master_clock_ = 0;        ///< Previous SNES master-clock sample used to calculate elapsed time.
-    uint64_t target_cycles_ = 0;            ///< GSU cycle count the accurate-timing core should run toward.
+    bool timing_initialized_ = false;                                   ///< Indicates whether the master-clock timing baseline has been established.
+    uint32_t last_master_clock_ = 0;                                    ///< Previous SNES master-clock sample used to calculate elapsed time.
+    uint32_t wall_last_us_ = 0;
+    uint32_t wall_fraction_ = 0;
+    uint64_t wall_target_ = 0;
+    bool wall_initialized_ = false;
+    uint64_t target_cycles_ = 0;                                        ///< GSU cycle count the accurate-timing core should run toward.
 
     // Core execution helpers
 
@@ -202,25 +213,25 @@ private:
 
     // Opcodes $00-$3F
 
-    /// Implements STOP, including FX3 completion, IRQ, and ALT3 save behavior.
+    /// Drains pending writes before reporting STOP or SAVE_AND_STOP completion.
     void op_stop();
-    /// Implements NOP and clears any pending instruction prefix state.
+    /// Retires pending prefixes even when no register or memory changes.
     void op_nop();
-    /// Implements CACHE by aligning R15 to a cache-line base and invalidating on base changes.
+    /// Invalidates only when the cache base changes, preserving valid cached instructions.
     void op_cache();
-    /// Implements the logical-right-shift instruction and updates result flags.
+    /// Preserves the shifted-out bit as carry for subsequent arithmetic.
     void op_lsr();
-    /// Implements rotate-left-through-carry and updates result flags.
+    /// Uses the preceding carry as the new low bit.
     void op_rol();
     /// Applies the signed branch operand when the decoded branch condition is true.
     void op_branch(bool condition);
-    /// Implements TO and its WITH-prefixed MOVE form.
+    /// WITH turns destination selection into a register transfer.
     void op_to(uint8_t reg);
     /// Selects the source/destination register used by the following prefixed instruction.
     void op_with(uint8_t reg);
-    /// Implements STW/STB using the selected RAM address register.
+    /// Uses the delayed write pipeline so stores retain their ordering.
     void op_store(uint8_t reg);
-    /// Implements LOOP using R12 as the counter and R13 as the target.
+    /// Keeps the hardware loop counter and branch target in R12/R13.
     void op_loop();
     /// Sets the ALT1 prefix for the next instruction.
     void op_alt1();
@@ -231,62 +242,62 @@ private:
 
     // Opcodes $40-$9F
 
-    /// Implements LDW/LDB from the selected RAM address register.
+    /// Honors pending RAM writes before returning a byte or word.
     void op_load(uint8_t reg);
-    /// Dispatches opcode $4C to PLOT or RPIX according to the current ALT state.
+    /// ALT1 selects a pixel read rather than a cached plot.
     void op_plot_rpix();
-    /// Implements SWAP by exchanging the source value bytes.
+    /// Updates arithmetic result flags after exchanging byte lanes.
     void op_swap();
-    /// Implements COLOR or CMODE depending on the active ALT prefix.
+    /// ALT1 changes plot options rather than the color register.
     void op_color_cmode();
-    /// Implements bitwise NOT and updates sign/zero flags.
+    /// Updates sign and zero without changing carry.
     void op_not();
-    /// Implements ADD/ADC and immediate ADD forms.
+    /// ALT controls carry-in and immediate/register operand selection.
     void op_add(uint8_t reg);
-    /// Implements SUB/SBC/CMP and immediate subtraction forms.
+    /// CMP updates flags without writing a destination.
     void op_sub_compare(uint8_t reg);
-    /// Implements FX3 MERGE commands and legacy ALT1+MERGE for GSU1/2 compatibility.
+    /// Keeps legacy arithmetic separate from FX3 MERGE command dispatch.
     void op_merge();
-    /// Implements AND/BIC using a register or immediate nibble operand.
+    /// ALT selects complement and immediate/register operand behavior.
     void op_and_bic(uint8_t reg);
-    /// Implements signed/unsigned 8-bit multiplication forms.
+    /// ALT selects signedness and operand form; the multiplier delay is modeled.
     void op_mult(uint8_t reg);
-    /// Implements SBK by storing the source word at the current RAM address.
+    /// Reuses the last RAM address for buffered writeback.
     void op_sbk();
-    /// Implements LINK by writing the return address into R11.
+    /// Forms the return pointer relative to the pipelined PC.
     void op_link(uint8_t value);
-    /// Implements sign extension of the low source byte.
+    /// Promotes the signed low byte before updating the result flags.
     void op_sex();
-    /// Implements arithmetic shift right and updates carry/sign/zero.
+    /// Preserves sign during division/shift and exposes the shifted-out bit.
     void op_asr();
-    /// Implements rotate right through carry and updates result flags.
+    /// Uses the preceding carry as the new high bit.
     void op_ror();
-    /// Implements JMP/LJMP using the selected register target.
+    /// Long jumps change the program bank and invalidate stale cache state.
     void op_jmp(uint8_t reg);
-    /// Implements LOB by isolating the low source byte.
+    /// Uses byte-width sign and zero semantics.
     void op_lob();
-    /// Implements FMULT/LMULT with the appropriate result placement and flags.
+    /// ALT1 also retains the low product word in R4.
     void op_fmult_lmult();
 
     // Opcodes $A0-$FF
 
-    /// Implements the $A0-$AF immediate-byte and short memory-transfer family.
+    /// Short memory operands are word addresses; IBT instead sign-extends the immediate.
     void op_ibt_sms_lms(uint8_t reg);
-    /// Implements FROM and its WITH-prefixed MOVES form.
+    /// WITH converts source selection into a flag-setting transfer.
     void op_from(uint8_t reg);
-    /// Implements HIB by returning the high source byte in the low result byte.
+    /// Uses byte-width flags, not the zero-extended register sign.
     void op_hib();
-    /// Implements OR/XOR using register or immediate operands.
+    /// ALT selects operation and operand form without disturbing carry.
     void op_or_xor(uint8_t reg);
-    /// Implements register increment without disturbing unrelated status flags.
+    /// Preserves carry and overflow while updating the destination.
     void op_inc(uint8_t reg);
-    /// Implements GETC/RAMB/ROMB according to the current ALT state.
+    /// Bank changes wait for buffered operations targeting the old bank.
     void op_getc_ramb_romb();
-    /// Implements register decrement without disturbing unrelated status flags.
+    /// Preserves carry and overflow while updating the destination.
     void op_dec(uint8_t reg);
-    /// Implements GETB/GETBH/GETBL/GETBS from the buffered ROM byte.
+    /// Consumes the buffered ROM result with ALT-selected byte placement.
     void op_getb();
-    /// Implements the $F0-$FF immediate-word and long memory-transfer family.
+    /// ALT selects a RAM transfer instead of a literal 16-bit value.
     void op_iwt_lm_sm(uint8_t reg);
 
     // Graphics

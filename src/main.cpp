@@ -24,6 +24,7 @@
 #include "platform/rp2350/snes_pio.h"
 #include "platform/rp2350/qspi_save.h"
 #include "platform/rp2350/qspi_bus.h"
+#include "storage/fx3_qspi_layout.h"
 #include "usb/usb_rom_loader.h"
 
 #include "hardware/clocks.h"
@@ -34,8 +35,8 @@
 #include "pico/stdlib.h"
 #include "pico/time.h"
 
-static constexpr uint32_t FX3_SYS_CLOCK_HZ = 150000000u; ///< Required RP2350B system clock for FX3.
-static constexpr uint32_t RAM_SIZE = 128u * 1024u; ///< Shared SRAM backing SuperFX banks $70-$71.
+static constexpr uint32_t FX3_SYS_CLOCK_HZ = 150000000u;                ///< Required RP2350B system clock for FX3.
+static constexpr uint32_t RAM_SIZE = 128u * 1024u;                      ///< Shared SRAM backing SuperFX banks $70-$71.
 
 static_assert(std::atomic<uint8_t>::is_always_lock_free,
               "Shared SuperFX RAM requires lock-free byte atomics on RP2350.");
@@ -48,6 +49,7 @@ extern "C" const FxAotModule fx3_aot_module;
 
 static SuperFx fx;
 alignas(4) static std::atomic<uint8_t> g_ram[RAM_SIZE];
+/// Core-1 startup acknowledgement before enabling bus traffic.
 enum class Core1Startup : uint8_t { Starting, Ready, Failed };
 static std::atomic<Core1Startup> g_core1_startup {Core1Startup::Starting};
 static std::atomic<bool> g_run_cores {false};
@@ -115,22 +117,31 @@ int main() {
     for (auto& byte : g_ram)
         std::atomic_init(&byte, static_cast<uint8_t>(0));
 
+    const uint32_t nor_size = parallel_rom_gpio_boot_capacity();
     const ParallelRomBus parallel = parallel_rom_gpio_bus();
     const SnesRomInfo installed = snes_rom_installed_info({parallel.context, parallel.read});
     snes_pio_set_rom_map(installed.map, installed.ram_size);
 
     // FX3 reads the game's FX-visible ROM mapping from the primary QSPI flash
     // through XIP. Parallel NOR holds the canonical game's SNES-visible mapping.
-    if (!fx3_qspi_rom_init(g_fx_backend_context))
-        firmware_failure("QSPI layout", "FX3 firmware overlaps the reserved QSPI save partition");
-    qspi_save_init(g_ram, snes_rom_has_persistent_ram(installed));
+    if (!fx3_qspi_rom_init(g_fx_backend_context,
+                           nor_size ? nor_size : ParallelRomProgrammer::MAX_CAPACITY))
+        firmware_failure("QSPI layout", "Unsupported QSPI geometry or firmware overlaps saves");
+    // An unverified NOR must not cause writes into a guessed save partition.
+    qspi_save_init(g_ram, nor_size && snes_rom_has_persistent_ram(installed));
     // The optional SD card is opened lazily by asset requests, never at boot.
     fx3_audio_init(fx3_audio_sd_source());
 
     FxBackend backend = fx_backend_create(&g_fx_backend_context);
     backend.save = qspi_save_now;
 
+    #if SUPERFX3_CHIP == 1
+    fx.init(fx1_config, backend);
+#elif SUPERFX3_CHIP == 2
+    fx.init(fx2_config, backend);
+#else
     fx.init(fx3_config, backend);
+#endif
 #if SUPERFX3_AOT
     if (installed.map == SnesRomMap::Fx3 || installed.map == SnesRomMap::Fx3Physical)
         (void)fx.configure_aot(&fx3_aot_module);
@@ -156,6 +167,8 @@ int main() {
         tight_loop_contents();
     }
 
+    if (!nor_size)
+        snes_bus_set_console_allowed(false);
     if (const char* error = snes_bus_start(fx))
         firmware_failure("SNES bus", error);
     g_run_cores.store(true, std::memory_order_release);

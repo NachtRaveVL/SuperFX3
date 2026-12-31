@@ -119,6 +119,7 @@ bool qspi_rom_program(void*, uint32_t, const uint8_t*, uint32_t) {
     test_require(false, "fault mode wrote QSPI");
     return false;
 }
+uint32_t qspi_rom_capacity(void*) { return 3u * 1024u * 1024u; }
 void snes_pio_set_rom_map(SnesRomMap, uint32_t) {}
 void qspi_save_set_enabled(bool) {}
 

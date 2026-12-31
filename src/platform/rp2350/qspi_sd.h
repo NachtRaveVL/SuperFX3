@@ -9,16 +9,17 @@
 
 #include <stdint.h>
 
+/// Bounded transaction outcomes; callers can retry without hanging the bus.
 enum class QspiSdResult : uint8_t { Ok, Unavailable, Busy, Cancelled, Timeout, ProtocolError };
 
-// Core 1 only. One complete SPI transaction, with both buffers in SRAM.
-// Null TX clocks $FF; null RX discards input. CS is never held across calls.
-// select=false supplies startup clocks with SD deselected. clock_hz is a ceiling.
+/// Core 1 only; SRAM buffers and deasserted CS between calls preserve XIP safety.
+/// Null TX clocks $FF; null RX discards input. select=false clocks an idle card.
+/// clock_hz is a maximum in Hz.
 QspiSdResult qspi_sd_exchange(const uint8_t* tx, uint8_t* rx, uint32_t size,
                              uint32_t clock_hz = 4000000u, bool select = true);
 
-// Six-byte SD command, R1/R3/R7 response, and optional data block under one CS.
-// block must have room for block_size payload bytes plus the two CRC bytes.
+/// Keeps the command, response and optional data under one SD chip select.
+/// block must include space for the payload plus two CRC bytes.
 QspiSdResult qspi_sd_command(const uint8_t* command, uint8_t* response,
                             uint32_t response_size, uint8_t* block = nullptr,
                             uint32_t block_size = 0, uint32_t clock_hz = 4000000u);

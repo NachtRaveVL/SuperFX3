@@ -137,7 +137,8 @@ static void test_legacy_ownership_snapshots() {
     (void)fx_sync_cpu_read(0x3031); // IRQ=0 must not schedule a future clear.
 
     test_require(fx_sync_core1_service(), "legacy core did not execute synthetic NOP");
-    test_require(fx_sync_core1_service(), "legacy core did not execute STOP");
+    for (unsigned poll = 0; fx.running() && poll < 100000u; ++poll)
+        fx_sync_core1_service();
     test_require(!fx.running() && memory.irq,
                  "legacy STOP did not halt and assert the modeled completion IRQ");
     test_require(fx_sync_rom_access_allowed() && fx_sync_ram_access_allowed(),

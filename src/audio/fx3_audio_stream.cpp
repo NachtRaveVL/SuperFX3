@@ -28,6 +28,7 @@ constexpr uint8_t PRIMING_SEGMENTS = 4;
 constexpr uint32_t COMMAND_COUNT = 16;
 constexpr uint32_t SPC_SEGMENT_BYTES = 252;
 
+/// Queued host audio request independent of the playback core.
 struct AudioCommand {
     Fx3AudioCommand command;
     uint16_t asset_id;
@@ -44,6 +45,7 @@ static_assert((fx3_audio::FIFO_SIZE & FIFO_MASK) == 0, "Audio FIFO must be a pow
 static_assert(fx3_audio::HDMA_PAGE_SIZE >= 63u * 5u + 1u,
               "Audio HDMA page cannot hold one frame table.");
 
+/// Ownership phases preventing DMA from observing a partially built page.
 enum class PageState : uint8_t {
     Free,
     Building,
@@ -51,6 +53,7 @@ enum class PageState : uint8_t {
     Active,
 };
 
+/// Immutable DMA page until the host releases ownership.
 struct HdmaPage {
     alignas(4) uint8_t data[fx3_audio::HDMA_PAGE_SIZE];
     std::atomic<uint8_t> state {static_cast<uint8_t>(PageState::Free)};

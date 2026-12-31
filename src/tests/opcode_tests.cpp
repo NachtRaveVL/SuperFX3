@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "test_support.h"
+#include "fx/fx_timing.h"
 
 static void prepare(TestSuperFx& fx, TestMemory& memory, const FxConfig& config = fx2_config) {
     std::fill(memory.ram.begin(), memory.ram.end(), 0);
@@ -468,7 +469,35 @@ static void test_memory_and_timing_paths() {
     test_require(fx.state_.r[15] == 0x0101, "unlimited run path did not execute its budget");
 }
 
+static void test_legacy_pacing() {
+    using fx_timing::minimum_ticks;
+    static_assert(minimum_ticks(0x01, false, false) == 2);
+    static_assert(minimum_ticks(0x01, true, false) == 1);
+    static_assert(minimum_ticks(0x05, false, false) == 4);
+    static_assert(minimum_ticks(0xF0, false, false) == 6);
+    static_assert(minimum_ticks(0x40, false, false) == 14);
+    static_assert(minimum_ticks(0x9F, false, false) == 16);
+    TestMemory memory{};
+    TestSuperFx fx;
+    prepare(fx, memory, fx2_config);
+    fx.stopped_ = false;
+    fx.state_.program_read_buffer = 0x01;
+    fx.state_.cache_base = 0x0100;
+    fx.cache_valid_[0] = true;
+    std::fill(std::begin(fx.cache_), std::end(fx.cache_), uint8_t{1});
+    fx.run_realtime(0xFFFFFFFFu, fx_timing::NTSC_MASTER_HZ);
+    const uint64_t first = fx.state_.cycles;
+    test_require(first == 2, "legacy cached NOP baseline is not two master ticks");
+    fx.run_realtime(0xFFFFFFFFu, fx_timing::NTSC_MASTER_HZ);
+    test_require(fx.state_.cycles == first, "legacy pacing retired without elapsed time");
+    fx.run_realtime(0, fx_timing::NTSC_MASTER_HZ);
+    test_require(fx.state_.cycles == first + 2, "legacy pacing did not handle timer rollover");
+    fx.run_realtime(1000000u, fx_timing::NTSC_MASTER_HZ);
+    test_require(fx.state_.cycles == first + 4, "legacy realtime service exceeded one instruction");
+}
+
 int main() {
+    test_legacy_pacing();
     test_every_opcode_dispatches();
     test_control_variants();
     test_alu_variants();

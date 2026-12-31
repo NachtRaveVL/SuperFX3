@@ -30,10 +30,12 @@ void snes_pio_request_rom_ownership(bool blocked);
 void snes_pio_sync_rom_ownership();
 /// Returns true when the PIO reset watcher has observed /RESET asserted.
 bool snes_pio_reset_pending();
+/// Detects command loss so execution cannot continue with stale state.
 bool snes_pio_queue_fault();
 /// Applies or queues a pending reset before later CPU writes; false requests a retry.
 bool snes_pio_service_reset();
 
-// Switch only the live Core-0 IRQ paths to their audited SRAM implementations.
+/// Switches live interrupt roots to SRAM before XIP is disabled.
 bool snes_pio_sd_begin();
+/// Restores ordinary interrupt roots only after XIP resumes.
 void snes_pio_sd_end();

@@ -97,22 +97,26 @@ static __force_inline uint8_t snes_pack_data_raw(uint8_t data) {
     );
 }
 
+/// Extracts the routed address from a coherent GPIO sample.
 static __force_inline uint32_t snes_address_from_gpio(uint64_t gpio) {
     return snes_unpack_address_raw(
         static_cast<uint32_t>((gpio & SNES_ADDR_MASK) >> SNES_ADDR_RAW_BASE)
     );
 }
 
+/// Extracts the routed data byte from a coherent GPIO sample.
 static __force_inline uint8_t snes_data_from_gpio(uint64_t gpio) {
     return snes_unpack_data_raw(
         static_cast<uint8_t>((gpio & SNES_DATA_MASK) >> SNES_DATA_RAW_BASE)
     );
 }
 
+/// Produces a GPIO mask without touching unrelated control pins.
 static __force_inline uint64_t snes_address_to_gpio(uint32_t address) {
     return static_cast<uint64_t>(snes_pack_address_raw(address)) << SNES_ADDR_RAW_BASE;
 }
 
+/// Produces the routed data mask without touching control pins.
 static __force_inline uint64_t snes_data_to_gpio(uint8_t data) {
     return static_cast<uint64_t>(snes_pack_data_raw(data)) << SNES_DATA_RAW_BASE;
 }

@@ -32,6 +32,7 @@ static uint32_t g_rom_access_cycles = 0;
 static uint32_t g_rom_address_setup_cycles = 0;
 static uint32_t g_rom_address_hold_cycles = 0;
 static bool g_started = false;
+/// Exclusive bus ownership phases across console power transitions.
 enum class BusMode : uint8_t { Isolated, Standalone, Console, Transition, Fault };
 static std::atomic<BusMode> g_mode {BusMode::Isolated};
 static bool g_isolated = true;
@@ -247,16 +248,21 @@ void snes_bus_init() {
         gpio_disable_pulls(pin);
         gpio_set_dir(pin, GPIO_IN);
     }
+    // Weak pull-ups keep active-low controls idle while their translator is disabled.
     for (uint pin = SNES_I_CONTROL_BASE; pin <= SNES_I_CLK_PIN; ++pin) {
         gpio_init(pin);
         gpio_set_dir(pin, GPIO_IN);
-        gpio_pull_up(pin);
+        if (pin != SNES_I_CLK_PIN) gpio_pull_up(pin);
+        else gpio_disable_pulls(pin);
     }
 
     // Establish disabled ROM/transceiver strobes before any bus output is live.
     for (uint pin = SNES_LOCAL_CONTROL_BASE;
          pin < SNES_LOCAL_CONTROL_BASE + SNES_LOCAL_CONTROL_COUNT; ++pin) {
         gpio_init(pin);
+        if (pin == SNES_ROM_RD_N_PIN || pin == SNES_ROM_WR_N_PIN ||
+            pin == SNES_ROM_CE_N_PIN)
+            gpio_pull_up(pin);
     }
     snes_local_control(SNES_CONTROL_STANDALONE);
 

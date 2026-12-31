@@ -58,7 +58,7 @@ static bool program_flash(void* context, uint32_t offset, const uint8_t* data, u
 static fx3_save::QspiFlash make_flash(TestFlash& storage) {
     return fx3_save::QspiFlash{
         &storage, storage.bytes.data(), static_cast<uint32_t>(storage.bytes.size()),
-        erase_flash, program_flash
+        erase_flash, program_flash, fx3_qspi::DEFAULT_LAYOUT.save_offset, fx3_qspi::DEFAULT_LAYOUT.save_size
     };
 }
 
@@ -232,7 +232,40 @@ static void test_failed_wrap_preserves_latest() {
     test_require(fx3_save::scan(flash).sequence != latest.sequence, "misspelled signature accepted");
 }
 
+static void test_expanded_and_small_journal() {
+    using namespace fx3_qspi;
+    const Layout layouts[] = {make_layout(512u * KIB, 8u * MIB),
+                              make_layout(8u * MIB, MIB)};
+    for (const auto& value : layouts) {
+        TestFlash storage;
+        storage.bytes.assign(value.flash_size, 0xFF);
+        auto flash = make_flash(storage);
+        flash.save_offset = value.save_offset;
+        flash.save_size = value.save_size;
+        std::fill(storage.bytes.begin(), storage.bytes.begin() + value.save_offset, 0xA5);
+        std::fill(storage.bytes.begin() + value.rom_offset, storage.bytes.end(), 0x5A);
+        const uint32_t slots = value.save_size / fx3_save::SLOT_SIZE;
+        const uint32_t writes = slots == 2u ? 3u : 6u;
+        fx3_save::Record record{};
+        std::vector<uint8_t> output(fx3_save::PAYLOAD_SIZE);
+        for (uint32_t n = 0; n < writes; ++n) {
+            const auto data = snapshot(static_cast<uint8_t>(n));
+            test_require(fx3_save::append(flash, data.data(), data.size(), &record) &&
+                         record.slot == n % slots && record.sequence == n,
+                         "variable save journal did not rotate through fitted slots");
+            test_require(fx3_save::restore(flash, output.data(), output.size()) && output == data,
+                         "variable save journal restore failed");
+        }
+        test_require(std::all_of(storage.bytes.begin(), storage.bytes.begin() + value.save_offset,
+                                 [](uint8_t b) { return b == 0xA5; }) &&
+                     std::all_of(storage.bytes.begin() + value.rom_offset, storage.bytes.end(),
+                                 [](uint8_t b) { return b == 0x5A; }),
+                     "expanded save journal overwrote firmware or ROM");
+    }
+}
+
 int main() {
+    test_expanded_and_small_journal();
     test_empty_and_input_validation();
     test_append_restore_and_crc_fallback();
     test_interrupted_slot_and_wrap_erase();

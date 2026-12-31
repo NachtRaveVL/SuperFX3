@@ -18,7 +18,7 @@ constexpr char README_TEXT[] =
     "After copying, safely EJECT the drive to install. Keep USB power on\r\n"
     "until programming finishes and /O_IRQ is released.\r\n"
     "Keep the SNES powered off during upload.\r\n"
-    "FX3 updates parallel NOR and QSPI FX ROM; other maps update only NOR.\r\n"
+    "ROM uploads update NOR and the available QSPI ROM prefix.\r\n"
     "An interrupted installation requires re-uploading the ROM.\r\n";
 
 void put16(uint8_t* data, size_t offset, uint16_t value) {
@@ -48,6 +48,7 @@ UsbRomVolume::UsbRomVolume(const UsbRomSink& sink) : sink_(sink) {
 
 void UsbRomVolume::set_capacity(uint32_t capacity) {
     fault_readme_ = nullptr;
+    locked_ = false;
     capacity_ = capacity;
     staging_pages_ = capacity / PAGE_SIZE + 4u;
     block_count_ = FIRST_UPLOAD_BLOCK + staging_pages_ * SECTORS_PER_CLUSTER;
@@ -55,7 +56,8 @@ void UsbRomVolume::set_capacity(uint32_t capacity) {
     reset();
 }
 
-void UsbRomVolume::set_fault(const char* diagnostic) {
+void UsbRomVolume::set_fault(const char* diagnostic, bool locked) {
+    locked_ = locked;
     fault_readme_ = diagnostic ? diagnostic : "SuperFX3 startup failure. Programming disabled.\r\n";
     capacity_ = 0;
     // A conventional 1 MiB FAT12 virtual disk, independent of NOR capacity.
@@ -67,6 +69,7 @@ void UsbRomVolume::set_fault(const char* diagnostic) {
 }
 
 void UsbRomVolume::reset() {
+    ++serial_;
     memset(fat_, 0, sizeof(fat_));
     memset(root_, 0, sizeof(root_));
     memset(received_, 0, sizeof(received_));
@@ -82,7 +85,7 @@ void UsbRomVolume::reset() {
     }
 
     // Volume label and a one-cluster readme leave cluster 3 as the first free cluster.
-    memcpy(root_, read_only() ? "FX3FAILED  " : "SUPERFX3   ", 11);
+    memcpy(root_, label(), 11);
     root_[11] = 0x08;
     memcpy(root_ + 32, "README  TXT", 11);
     root_[32 + 11] = 0x21;
@@ -204,8 +207,8 @@ bool UsbRomVolume::read(uint32_t lba, uint8_t* data, size_t size) const {
         put16(data, 26, 64);
         put32(data, 32, block_count_);
         data[36] = 0x80; data[38] = 0x29;
-        put32(data, 39, read_only() ? 0x46583302u : 0x46583301u);
-        memcpy(data + 43, read_only() ? "FX3FAILED  " : "SUPERFX3   ", 11);
+        put32(data, 39, serial_);
+        memcpy(data + 43, label(), 11);
         memcpy(data + 54, fat12_ ? "FAT12   " : "FAT16   ", 8);
         data[510] = 0x55; data[511] = 0xAA;
         return true;

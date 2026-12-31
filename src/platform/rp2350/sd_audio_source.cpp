@@ -22,6 +22,7 @@ bool g_mounted = false;
 bool g_open[2] {};
 uint8_t g_read_errors = 0;
 
+/// Mounted FAT geometry shared by the two independent asset cursors.
 struct Volume {
     uint32_t fat = 0, fat_sectors = 0, root = 0, root_sectors = 0;
     uint32_t data = 0, clusters = 0;
@@ -29,11 +30,13 @@ struct Volume {
     bool fat32 = false;
 } g_volume;
 
+/// Independent streaming cursor so audio and video cannot change each other’s position.
 struct File {
     uint32_t cluster = 0, size = 0, position = 0, cluster_position = 0;
     uint32_t anchor = 0, power = 1, steps = 0;
 } g_files[2];
 
+/// Distinguishes retryable SD contention from permanent read failures.
 enum class ReadResult : uint8_t { Ok, Retry, Error };
 
 uint16_t le16(const uint8_t* data) {

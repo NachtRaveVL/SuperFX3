@@ -20,4 +20,5 @@ bool qspi_save_now(void* context);
 /// Saves on console reset or loss of SNES presence, while power remains available.
 /// Never pauses a live game solely because SRAM changed.
 void qspi_save_task();
+/// Reports whether the last requested save committed successfully.
 bool qspi_save_last_ok();

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 #include "../storage/snes_rom_installer.h"
+#include "../storage/rom_write_policy.h"
 #include "../platform/rp2350/qspi_rom.h"
 #include "sdk_stubs/test_flash.h"
 #include "test_support.h"
@@ -68,7 +69,7 @@ struct Nor {
         if (n.state == 3) {
             test_require(n.busy && n.active, "NOR program without ownership");
             test_require((n.bytes[a] & b) == b, "NOR attempted zero-to-one program");
-            if (!n.fail_final_program || sdk_flash::programs < 768u)
+            if (!n.fail_final_program)
                 n.bytes[a] &= b;
             n.state = 0;
         } else if (b == 0xF0) {
@@ -224,6 +225,7 @@ static void fx3_install(bool dump, uint32_t size = 0x400000u, unsigned failure =
     Nor nor(capacity, boot);
     auto hooks = nor.hooks();
     hooks.program_fx = qspi_rom_program;
+    hooks.fx_capacity = qspi_rom_capacity;
     SnesRomInstaller installer(nor.bus(), hooks);
     std::vector<uint8_t> rom(size, 0xFF);
     for (uint32_t i = 0; i < rom.size(); i += 4096u) {
@@ -251,15 +253,20 @@ static void fx3_install(bool dump, uint32_t size = 0x400000u, unsigned failure =
     sdk_flash::programs = sdk_flash::erases = 0;
     test_require(installer.begin(UsbRomFileType::Sfc) &&
                      installer.stage(0, file.data(), file.size()), "FX3 staging failed");
+    if (failure == 2)
+        test_require(installer.flush(), "NOR failure test could not finish staging");
     installer.finish(static_cast<uint32_t>(file.size()));
     if (failure) {
         sdk_flash::corrupt_program = failure == 1;
         nor.fail_final_program = failure == 2;
-        test_require(!installer.process() && !nor.busy &&
+        const bool result = installer.process();
+        test_require(!result && !nor.busy &&
                          installer.status() == SnesRomInstallStatus::FlashError,
                      "one-device failure reported a successful FX3 installation");
         test_require(snes_rom_installed_map({&nor, Nor::read}) != SnesRomMap::Fx3,
                      "FX3 descriptor committed before both flashes verified");
+        if (failure == 2)
+            test_require(sdk_flash::programs == 0, "NOR failure changed QSPI ROM");
         sdk_flash::corrupt_program = false;
         return;
     }
@@ -317,6 +324,22 @@ static void fx3_program_failures() {
 }
 
 int main() {
+    if (!rom_writes_allowed()) {
+        Nor nor;
+        SnesRomInstaller installer(nor.bus(), nor.hooks());
+        ParallelRomProgrammer flash(nor.bus());
+        std::array<uint8_t, 4096> page{};
+        test_require(flash.probe(), "ROM lock blocked read-only CFI probe");
+        test_require(!installer.begin(UsbRomFileType::Raw) &&
+                     !flash.erase_chip() && !flash.erase_sector(0) &&
+                     !flash.program_byte(0, 0x11) &&
+                     !qspi_rom_program(nullptr, 0, page.data(), page.size()),
+                     "ROM write lock allowed a mutation");
+        test_require(nor.erases.empty() && sdk_flash::erases == 0,
+                     "ROM write lock changed flash");
+        std::puts("rom_write_protection_tests: PASS");
+        return 0;
+    }
     small_fragmented_rom();
     small_fragmented_rom(ParallelRomProgrammer::MIN_CAPACITY);
     small_fragmented_rom(0x800000u, 2);

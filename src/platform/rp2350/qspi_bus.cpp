@@ -17,6 +17,7 @@
 
 namespace {
 std::atomic_flag g_owner = ATOMIC_FLAG_INIT;
+/// Cross-core handshake phases that protect live SD transactions.
 enum class AudioPhase : uint8_t { Idle, Requested, Preparing, Active, Ending };
 std::atomic<AudioPhase> g_audio_phase {AudioPhase::Idle};
 std::atomic<bool> g_audio_cancelled {false};

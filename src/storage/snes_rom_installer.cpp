@@ -6,6 +6,7 @@
  */
 
 #include "snes_rom_installer.h"
+#include "rom_write_policy.h"
 
 #include <string.h>
 
@@ -73,7 +74,7 @@ void SnesRomInstaller::abort() {
 }
 
 bool SnesRomInstaller::begin(UsbRomFileType type) {
-    if (!hooks_.usb_mode || !hooks_.usb_mode(hooks_.context)) {
+    if (!rom_writes_allowed() || !hooks_.usb_mode || !hooks_.usb_mode(hooks_.context)) {
         abort();
         return false;
     }
@@ -452,6 +453,37 @@ void SnesRomInstaller::build_representatives(const SnesRomInfo& info) {
     }
 }
 
+bool SnesRomInstaller::mirror_rom(const SnesRomInfo& info, bool raw) {
+    if (!hooks_.program_fx)
+        return info.map != SnesRomMap::Fx3;
+    const uint32_t limit = hooks_.fx_capacity ? hooks_.fx_capacity(hooks_.context) : 0u;
+    if (!limit || limit % PAGE_SIZE)
+        return false;
+    for (uint32_t offset = 0; offset < limit; offset += PAGE_SIZE) {
+        if (!active())
+            return false;
+        memset(sector_buffer_, 0xFF, PAGE_SIZE);
+        uint32_t source = offset;
+        // Preserve the existing GSU mirror and AOT identity within the first 3 MiB.
+        if (!raw && info.map == SnesRomMap::Fx3 && offset < 3u * MIB) {
+            if (!snes_rom_source_offset(info, 0x400000u + offset, source))
+                return false;
+        }
+        const uint32_t length = raw ? file_size_ : info.size;
+        for (uint32_t i = 0; i < PAGE_SIZE && source + i < length; ++i) {
+            if (raw)
+                sector_buffer_[i] = bus_.read(bus_.context, source + i);
+            else if (!read_install_source(info, source + i, sector_buffer_[i]))
+                return false;
+        }
+        if (!hooks_.program_fx(hooks_.context, offset, sector_buffer_, PAGE_SIZE))
+            return false;
+        if (hooks_.service)
+            hooks_.service(hooks_.context);
+    }
+    return true;
+}
+
 bool SnesRomInstaller::install(const SnesRomInfo& info) {
     if (info.map == SnesRomMap::Fx3 && !hooks_.program_fx)
         return false;
@@ -470,24 +502,6 @@ bool SnesRomInstaller::install(const SnesRomInfo& info) {
         if (!copy_to_temp(info.data_offset, info.size, info.data_offset - header_size, false))
             return false;
         source_info.data_offset -= header_size;
-    }
-
-    if (info.map == SnesRomMap::Fx3) {
-        // Materialize the GSU's 3 MiB window, mirroring smaller canonical ROMs.
-        for (uint32_t offset = 0; offset < 3u * MIB; offset += PAGE_SIZE) {
-            if (!active())
-                return false;
-            uint32_t source = 0;
-            if (!snes_rom_source_offset(info, 0x400000u + offset, source))
-                return false;
-            for (uint32_t i = 0; i < PAGE_SIZE; ++i)
-                if (!read_install_source(source_info, source + i, sector_buffer_[i]))
-                    return false;
-            if (!hooks_.program_fx(hooks_.context, offset, sector_buffer_, PAGE_SIZE))
-                return false;
-            if (hooks_.service)
-                hooks_.service(hooks_.context);
-        }
     }
 
     const uint32_t half = capacity_ / 2u;
@@ -518,7 +532,10 @@ bool SnesRomInstaller::install(const SnesRomInfo& info) {
         return false;
     }
     build_representatives(source_info);
-    // Commit the map descriptor only after all mapped bytes have verified.
+    // A failed or hardware-protected NOR must never advance to QSPI programming.
+    if (!mirror_rom(source_info, false))
+        return false;
+    // Commit the descriptor only after both destinations have verified.
     // $7E is SNES WRAM, so this sector was emitted erased and has no ROM source.
     if (capacity_ == ParallelRomProgrammer::MAX_CAPACITY) {
         uint8_t descriptor[SNES_ROM_DESCRIPTOR_SIZE];
@@ -558,14 +575,18 @@ bool SnesRomInstaller::process() {
     status_ = SnesRomInstallStatus::Programming;
 
     if (!materialize_upload()) {
-        fail(active() ? SnesRomInstallStatus::FlashError : SnesRomInstallStatus::Aborted);
+        if (status_ == SnesRomInstallStatus::Programming)
+            fail(active() ? SnesRomInstallStatus::FlashError : SnesRomInstallStatus::Aborted);
         return false;
     }
 
     if (type_ == UsbRomFileType::Raw) {
         if (!verify_raw()) {
-            fail(active() ? SnesRomInstallStatus::InvalidFile :
-                            SnesRomInstallStatus::Aborted);
+            fail(active() ? SnesRomInstallStatus::InvalidFile : SnesRomInstallStatus::Aborted);
+            return false;
+        }
+        if (!mirror_rom({}, true)) {
+            fail(active() ? SnesRomInstallStatus::FlashError : SnesRomInstallStatus::Aborted);
             return false;
         }
     } else {

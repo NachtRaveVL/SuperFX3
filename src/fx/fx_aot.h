@@ -14,7 +14,7 @@
 #define SUPERFX3_AOT 0
 #endif
 
-/* A borrowed view of SuperFx state. No registers or pipelines are copied. */
+/// Borrowed core state and callbacks; native code must preserve interpreter semantics.
 typedef struct FxAotHost {
     void* context;
     uint16_t* r;
@@ -45,6 +45,7 @@ typedef struct FxAotHost {
 #define FX_AOT_ABI_VERSION 1u
 #define FX_AOT_ROM_SIZE (3u * 1024u * 1024u)
 
+/// ROM-identified native module accepted only when its ABI and identity match.
 typedef struct FxAotModule {
     uint32_t abi_version;
     bool has_rom_identity;
@@ -52,6 +53,7 @@ typedef struct FxAotModule {
     uint32_t (*run)(FxAotHost*, uint32_t budget);
 } FxAotModule;
 
+/// Interpreter operations retained as shared services for translated code.
 enum FxAotService {
     FX_AOT_STOP, FX_AOT_CACHE, FX_AOT_PLOT_RPIX, FX_AOT_COLOR_CMODE,
     FX_AOT_MERGE, FX_AOT_JUMP, FX_AOT_GETC_RAMB_ROMB, FX_AOT_GETB,
@@ -59,6 +61,8 @@ enum FxAotService {
 };
 
 #ifdef __cplusplus
+/// Portable GSU execution core; platform access is isolated behind callbacks.
 class SuperFx;
+/// Borrows live interpreter state without copying registers or pipelines.
 FxAotHost fx_aot_bind(SuperFx& core);
 #endif

@@ -181,7 +181,7 @@ static void test_backend_callbacks() {
     // A host linker address cannot live in the RP2350 XIP window, so host tests can
     // exercise the overlap-rejection branch but not the successful XIP pointer setup.
     context.rom_size = static_cast<uint32_t>(rom.size());
-    test_require(!fx3_qspi_rom_init(context),
+    test_require(!fx3_qspi_rom_init(context, 8u * 1024u * 1024u),
                  "host QSPI init should reject the host linker address as overlapping XIP");
 }
 

@@ -17,6 +17,7 @@ namespace {
 bool local_mode = true;
 bool usb_mode = true;
 bool floating_d3 = false;
+bool boot_test = false;
 uint32_t read_address = 0;
 bool previous_ce = true, previous_oe = true, previous_we = true;
 uint64_t ce_low = 0, ce_high = 0, oe_low = 0, oe_high = 0, we_low = 0, we_high = 0;
@@ -46,7 +47,8 @@ void on_gpio_change() {
     if (!oe && previous_oe) {
         test_require(!ce && we && now - ce_low >= 30, "read strobes out of order");
         read_address = snes_address_from_gpio(gpio_get_all64());
-        test_require(read_address == 0x20 || read_address == 0x22 || read_address == 0x24,
+        test_require(read_address == 0x20 || read_address == 0x22 || read_address == 0x24 ||
+                     (boot_test && read_address == 0x4E),
                      "wrong CFI read address");
         require_dirs(SNES_DATA_MASK, false);
         oe_low = now;
@@ -57,8 +59,10 @@ void on_gpio_change() {
         test_require(!ce && oe && now - ce_low >= 30 &&
                      now - oe_high >= 15, "write strobes out of order");
         require_dirs(SNES_DATA_MASK, true);
-        test_require(snes_address_from_gpio(gpio_get_all64()) == 0xAA &&
-                     snes_data_from_gpio(gpio_get_all64()) == 0x98,
+        test_require((snes_address_from_gpio(gpio_get_all64()) == 0xAA &&
+                     snes_data_from_gpio(gpio_get_all64()) == 0x98) ||
+                     (boot_test && snes_address_from_gpio(gpio_get_all64()) == 0 &&
+                      snes_data_from_gpio(gpio_get_all64()) == 0xF0),
                      "incorrect CFI command on routed bus");
         we_low = now;
         ++writes;
@@ -70,8 +74,10 @@ void on_gpio_change() {
     if (we && !previous_we) {
         test_require(!ce && now - we_low >= 38, "WE# pulse too short");
         require_dirs(SNES_DATA_MASK, true);
-        test_require(snes_address_from_gpio(gpio_get_all64()) == 0xAA &&
-                     snes_data_from_gpio(gpio_get_all64()) == 0x98,
+        test_require((snes_address_from_gpio(gpio_get_all64()) == 0xAA &&
+                     snes_data_from_gpio(gpio_get_all64()) == 0x98) ||
+                     (boot_test && snes_address_from_gpio(gpio_get_all64()) == 0 &&
+                      snes_data_from_gpio(gpio_get_all64()) == 0xF0),
                      "write address/data changed before latch edge");
         we_high = now;
     }
@@ -90,7 +96,8 @@ void on_busy_wait() {
     // access guard has elapsed. No implicit SDK execution time in this test.
     if (!gpio_get(SNES_ROM_RD_N_PIN) &&
         sdk_test::busy_wait_cycles - oe_low >= 75) {
-        const uint64_t data = snes_data_to_gpio(static_cast<uint8_t>("QRY"[(read_address - 0x20u) / 2u]));
+        const uint64_t data = snes_data_to_gpio(read_address == 0x4Eu ? 23u :
+            static_cast<uint8_t>("QRY"[(read_address - 0x20u) / 2u]));
         for (unsigned pin = SNES_DATA_RAW_BASE; pin < SNES_DATA_RAW_BASE + SNES_DATA_RAW_COUNT; ++pin)
             if (!floating_d3 || pin != SNES_D3_PIN)
                 sdk_test::set_gpio_level(pin, (data & (uint64_t{1} << pin)) != 0);
@@ -139,5 +146,13 @@ int main() {
     test_require(writes == 2 && bus.read(bus.context, 0x20) == 0xFF && reads == 13 &&
                  !bus.check_continuity(bus.context).checked,
                  "local bus access while console owns buses");
+    test_require(parallel_rom_gpio_boot_capacity() == 0, "boot CFI accessed a live console");
+    local_mode = true;
+    floating_d3 = false;
+    boot_test = true;
+    test_require(parallel_rom_gpio_boot_capacity() == 8u * 1024u * 1024u &&
+                 writes == 5 && reads == 17, "boot CFI did not execute bounded query/reset");
+    bus.write(bus.context, 0xAA, 0x98);
+    test_require(writes == 5, "boot CFI left command permission enabled");
     std::puts("parallel_rom_gpio_tests: PASS");
 }

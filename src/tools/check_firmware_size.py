@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from make_fx3_qspi_image import FX3_FIRMWARE_SIZE
+from make_fx3_qspi_image import MIB, layout, parse_size
 
 RP2350_SRAM_SIZE = 520 * 1024
 
@@ -46,7 +46,13 @@ def main() -> int:
     parser.add_argument("elf", type=Path, help="Built superfx3.elf")
     parser.add_argument("--size-tool", default="arm-none-eabi-size",
                         help="GNU size executable")
+    parser.add_argument("--flash-size", type=parse_size, default=512 * 1024,
+                        help="smallest supported fitted QSPI size in bytes (default 512 KiB)")
     args = parser.parse_args()
+    try:
+        limit, _, _ = layout(args.flash_size, MIB)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if not args.firmware.is_file():
         parser.error(f"firmware binary not found: {args.firmware}")
@@ -103,7 +109,6 @@ def main() -> int:
         print(f"{bold}{green if ram_ok else red}SRAM reservation: {'PASS' if ram_ok else 'FAIL'}{reset}")
 
     actual = args.firmware.stat().st_size
-    limit = FX3_FIRMWARE_SIZE
     remaining = limit - actual
     percent = actual * 100.0 / limit
 

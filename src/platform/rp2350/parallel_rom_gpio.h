@@ -11,3 +11,6 @@
 
 /// Returns the byte-wide AMD/CFI parallel-ROM bus used only in local mode.
 ParallelRomBus parallel_rom_gpio_bus();
+
+/// Reads the CFI capacity while reset and translator isolation protect the console.
+uint32_t parallel_rom_gpio_boot_capacity();

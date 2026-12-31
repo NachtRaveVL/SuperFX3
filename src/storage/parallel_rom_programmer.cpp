@@ -6,6 +6,7 @@
  */
 
 #include "parallel_rom_programmer.h"
+#include "rom_write_policy.h"
 
 namespace {
 constexpr uint32_t UNLOCK_AAA = 0x000AAAu;
@@ -287,7 +288,7 @@ bool ParallelRomProgrammer::wait_ready(uint32_t address, uint8_t expected,
 }
 
 bool ParallelRomProgrammer::erase_chip(uint64_t timeout_us) const {
-    if (!capacity_ || !available())
+    if (!rom_writes_allowed() || !capacity_ || !available())
         return false;
     command(UNLOCK_AAA, 0xAA);
     command(UNLOCK_555, 0x55);
@@ -303,7 +304,7 @@ bool ParallelRomProgrammer::erase_chip(uint64_t timeout_us) const {
 
 bool ParallelRomProgrammer::erase_sector(uint32_t address, uint64_t timeout_us) const {
     ParallelRomSector sector{};
-    if (!available() || !sector_at(address, sector))
+    if (!rom_writes_allowed() || !available() || !sector_at(address, sector))
         return false;
     address = sector.base;
     command(UNLOCK_AAA, 0xAA);
@@ -320,7 +321,7 @@ bool ParallelRomProgrammer::erase_sector(uint32_t address, uint64_t timeout_us) 
 
 bool ParallelRomProgrammer::program_byte(uint32_t address, uint8_t data,
                                          uint64_t timeout_us) const {
-    if (!available() || !capacity_ || address >= capacity_)
+    if (!rom_writes_allowed() || !available() || !capacity_ || address >= capacity_)
         return false;
     if (data == 0xFF)
         return bus_.read(bus_.context, address) == 0xFF;

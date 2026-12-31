@@ -20,12 +20,17 @@ void snes_bus_init();
 const char* snes_bus_start(SuperFx& fx);
 /// Services reset, ROM ownership, and core-1 requests for exclusive physical bus access.
 void snes_bus_service();
-// Observe power-mux status before USB/storage work or a bus handoff.
+/// Observes power-mux status before any USB or console ownership change.
 void snes_bus_poll_presence();
+/// True only after confirmed console ownership and reset handoff.
 bool snes_bus_console_mode();
+/// Reports a latched bus failure for USB diagnostics.
 const char* snes_bus_fault_reason();
+/// Keeps the console in reset until ROM installation is complete.
 void snes_bus_set_console_allowed(bool allowed);
+/// Isolates the bus before a reset-triggered flash save.
 bool snes_bus_begin_reset_save();
+/// Restores normal bus service after the save finishes.
 void snes_bus_end_reset_save();
 /// True only while console presence is deasserted and the translated bus is isolated.
 bool snes_bus_usb_mode();

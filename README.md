@@ -27,11 +27,9 @@ Hardware is currently in prototype phase and work continues on hardware validati
   * 2 x 64 KiB banks at `$70:0000` and `$71:0000`
   * Remaining on-chip SRAM is used by firmware, save staging, USB/NOR buffers, and runtime state
   * Default 216x144 visible 8bpp planar framebuffer in bank `$71`
-* 4 MiB (32 Mbit) RP2350 QSPI flash
-  * Lower 496 KiB for firmware
-  * 528 KiB append-only SRAM save journal
-    * 4 rotating saves for wear leveling
-  * Upper 3 MiB for FX-visible game ROM (lower 3 MiB ROM copy)
+* 4–256 Mbit (512 KiB–32 MiB) QSPI NOR; up to 16 MiB directly addressable
+  * Firmware reservation, variable-size SRAM journal, and ROM prefix
+  * Save slots expand with unused QSPI space
 * Separate parallel flash ROM for the SNES CPU
   * 8-128 Mbit TSOP48/56 device capacity with full A0-A23 routing
   * LoROM, HiROM, ExLoROM, ExHiROM, FX3, and raw bus images
@@ -63,9 +61,9 @@ The RP2350B splits the work between both cores:
 
 PIO handles the timing-sensitive bus work, including SuperFX address decoding, SNES write capture, read service, and bus-control changes.
 
-The RP2350 provides 128 KiB of physical shared SRAM behind banks `$70-$71`. The SNES-visible window follows the installed ROM header's SRAM-size declaration and mirrors smaller SRAM sizes through that window, while the GSU retains the full physical backing. The default planar framebuffer lives in bank `$71`; SCMR and SCBR retain the normal 2/4/8bpp mode and base-selection behavior. The FX3 processor reads its FX-visible game ROM from the upper 3 MiB QSPI partition.
+The RP2350 provides 128 KiB of physical shared SRAM behind banks `$70-$71`. The SNES-visible window follows the installed ROM header's SRAM-size declaration and mirrors smaller SRAM sizes through that window, while the GSU retains the full physical backing. The default planar framebuffer lives in bank `$71`; SCMR and SCBR retain the normal 2/4/8bpp mode and base-selection behavior. The FX3 processor reads its FX-visible ROM through QSPI XIP.
 
-One canonical FX3 game ROM supplies both devices: parallel NOR stores the SNES-visible mapping, and QSPI stores the 3 MiB GSU-visible window. Smaller ROMs are mirrored into that window; a 4 MiB ROM's final MiB is SNES-only. The SNES address bus reaches the selected 8-128 Mbit NOR directly while PIO controls `/RD`, `/WR`, and `/ROM_CE`. A 128-Mbit device uses A23 and provides 16 MiB of distinct physical storage; smaller devices naturally alias bus addresses above their fitted capacity. ROM images are arranged for the detected physical layout before programming so normal CPU reads do not require live address remapping.
+One canonical image supplies both devices: NOR stores the SNES bus mapping and QSPI stores the available linear ROM prefix. The architectural FX3 window remains 3 MiB; smaller ROMs are mirrored when space permits. The SNES address bus reaches the selected 8-128 Mbit NOR directly while PIO controls `/RD`, `/WR`, and `/ROM_CE`. A 128-Mbit device uses A23 and provides 16 MiB of distinct physical storage; smaller devices naturally alias bus addresses above their fitted capacity. ROM images are arranged for the detected physical layout before programming so normal CPU reads do not require live address remapping.
 
 ---
 
@@ -311,32 +309,38 @@ With the SNES off or disconnected, copy one LoROM, HiROM, ExLoROM, ExHiROM, or F
 
 Supported NOR: AMD/JEDEC x8 CFI, 8–128 Mbit, naturally aligned power-of-two erase sectors from 4–128 KiB (up to eight regions). Startup faults mount read-only `FX3FAILED` with diagnostics.
 
-Powering on the SNES disconnects USB and hands the bus back under reset. While cartridge power is maintained, an incomplete upload holds the console in reset until a successful re-upload. Copying may erase previous ROM data. FX3 uploads update NOR and the 3 MiB QSPI ROM partition; other uploads update NOR only. Firmware and saves are preserved. Re-upload after interruption.
+Powering on the SNES disconnects USB and hands the bus back under reset. While cartridge power is maintained, an incomplete upload holds the console in reset until a successful re-upload. Copying may erase previous ROM data. Uploads update NOR and the available QSPI ROM prefix. Raw uploads preserve physical byte order. Firmware and saves are preserved. Re-upload after interruption.
+
+**Write protection:** JR1 drives the NOR-only `/WP` pin. For a protected assembly, build with `-DSUPERFX3_ROM_WRITE_PROTECTED=ON` to block both ROM destinations and mount `FX3LOCKED`. Saves and BOOTSEL firmware updates remain enabled.
+
+**Legacy timing:** `-DSUPERFX3_CHIP=1` or `2` selects GSU1/GSU2 pacing; `3` (default) selects unrestricted FX3. Legacy timing uses approximate cached-opcode minima and NTSC master-clock ticks (`-DSUPERFX3_PAL=ON` for PAL). Memory and multiplier waits remain modeled. Hardware timing is not yet calibrated.
 
 ---
 
 # FX3 QSPI Image
 
-The production W25Q32 QSPI device uses one fixed three-part layout:
+QSPI density is read from JEDEC ID; NOR capacity comes from CFI. The firmware size check targets 4 Mbit minimum QSPI by default (`SUPERFX3_MIN_QSPI_SIZE_BYTES` overrides in bytes). The ROM partition is placed at the end of the accessible flash. Unused space between firmware and ROM becomes save journal storage.
 
-```text
-0x000000-0x07BFFF  RP2350 firmware
-0x07C000-0x0FFFFF  append-only SRAM save journal
-0x100000-0x3FFFFF  FX-visible game ROM
-```
+| Fitted QSPI | Fitted NOR | Firmware | Saves | ROM copy |
+| --- | --- | --- | --- | --- |
+| 4 Mbit | 64 Mbit | 128 KiB | 264 KiB | 120 KiB |
+| 32 Mbit | 64 Mbit | 496 KiB | 528 KiB | 3 MiB |
+| 128 Mbit | 64 Mbit | 496 KiB | 7,696 KiB | 8 MiB |
+| 256 Mbit | 128 Mbit | 496 KiB | 528 KiB | 15 MiB |
 
-Create a combined image with:
+The upper 16 MiB of a 256 Mbit CS0 device requires a separate four-byte addressing path and is not used by this firmware.
+
+Build a full-device image with matching fitted capacities:
 
 ```bash
 python3 src/tools/make_fx3_qspi_image.py \
-    build/superfx3.bin \
-    path/to/fx3_rom.bin \
-    build/superfx3_qspi.bin
+    build/superfx3.bin game.sfc build/superfx3_qspi.bin \
+    --flash-size 4M --nor-size 8M --fx3-rom
 ```
 
-The tool enforces the fixed 4 MiB QSPI layout: 496 KiB firmware, 528 KiB saves, and 3 MiB FX ROM. Save and unused prepared-image space are filled with `0xFF`. Pass `--fx3-rom` to derive the complete 3 MiB FX-visible window from a canonical or production-dump FX3 ROM. Smaller games are mirrored; the fourth MiB of a 4 MiB game is excluded.
+Use `--fx3-rom` for canonical FX3 images; omit it for a prepared linear image. Unused bytes are erased. Back up saves and re-upload after changing flash geometry; partition boundaries may move.
 
-The save journal, starting at `0x07C000`, holds four 132 KiB slots, each containing a header and complete 128 KiB SRAM snapshot. Payload is written first, with the `SFX3`/`CMIT` header committed last. Boot restores the latest/newest CRC-valid record. Reusing a slot preserves the latest valid save until its replacement succeeds.
+Each 132 KiB journal slot holds a 128 KiB SRAM snapshot. The commit header is written last; the latest CRC-valid snapshot survives interrupted writes. The existing 4 MiB/8 MiB layout remains compatible.
 
 `ALT3; STOP` drains pending memory activity, stops the GSU, and saves from Core 1 while Core 0 is parked. Only SRAM/ROM-safe code executes while XIP is unavailable. After verification, XIP and Core 0 resume, R15 becomes zero, and the GSU stays stopped. Official FX3 uses R15 polling; compatibility profiles may assert a completion IRQ. Saves require no busy IRQ, USB connection, or save-and-continue behavior.
 

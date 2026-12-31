@@ -9,13 +9,18 @@
 
 #include <stdint.h>
 
-// All flash writers and SD transactions share this nonblocking owner.
+/// Nonblocking ownership prevents cross-core flash lockout deadlocks.
 bool qspi_bus_try_acquire();
+/// Returns shared QSPI ownership after XIP is restored.
 void qspi_bus_release();
 
-// Core 1 requests live SRAM bus service; Core 0 acknowledges from that service.
+/// Requests an SRAM-only bus window before accessing SD.
 bool qspi_bus_audio_begin();
+/// Returns live bus service to its normal XIP-safe mode.
 void qspi_bus_audio_end();
+/// Acknowledges SD handoffs at safe cartridge-bus boundaries.
 void qspi_bus_core0_service();
+/// Requests cancellation so reset or queued writes are not delayed.
 void qspi_bus_audio_cancel();
+/// Lets SD transactions terminate cooperatively.
 bool qspi_bus_audio_cancelled();

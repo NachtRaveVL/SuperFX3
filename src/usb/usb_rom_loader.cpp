@@ -15,10 +15,13 @@
 #include "platform/rp2350/snes_bus.h"
 #include "platform/rp2350/snes_pio.h"
 #include "storage/snes_rom_installer.h"
+#include "storage/fx3_qspi_layout.h"
+#include "storage/rom_write_policy.h"
 #include "storage/usb_rom_volume.h"
 
 #include "tusb.h"
 #include "pico/time.h"
+#include "pico/unique_id.h"
 
 #include <string.h>
 
@@ -32,7 +35,7 @@ bool g_enabled = false;
 bool g_in_msc_callback = false;
 char g_fault_readme[1024]{};
 
-// Bounded formatting uses no heap or printf stack on the embedded target.
+/// Bounded diagnostic formatter suitable for an embedded stack.
 struct FaultReport {
     size_t used = 0;
     void append(const char* text) {
@@ -158,7 +161,7 @@ void service_usb(void*) {
 
 SnesRomInstaller& installer() {
     static ParallelRomBus bus = parallel_rom_gpio_bus();
-    static SnesRomInstaller value(bus, {nullptr, usb_mode, busy_irq, service_usb, qspi_rom_program});
+    static SnesRomInstaller value(bus, {nullptr, usb_mode, busy_irq, service_usb, qspi_rom_program, qspi_rom_capacity});
     return value;
 }
 
@@ -191,6 +194,12 @@ bool usb_rom_loader_init() {
     if (g_init_attempted)
         return g_initialized;
     g_init_attempted = true;
+    char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1]{};
+    pico_get_unique_board_id_string(board_id, sizeof(board_id));
+    uint32_t seed = static_cast<uint32_t>(time_us_64());
+    for (const char* ch = board_id; *ch; ++ch)
+        seed = (seed ^ static_cast<uint8_t>(*ch)) * 16777619u;
+    volume().seed_serial(seed);
     volume().reset();
     g_initialized = tusb_init();
     if (g_initialized)
@@ -238,8 +247,16 @@ void usb_rom_loader_set_enabled(bool enabled) {
         } else {
             // Exactly one bounded NOR probe per entry to standalone mode.
             const uint64_t probe_us = time_us_64();
-            if (installer().probe()) {
-                volume().set_capacity(installer().capacity());
+            if (!rom_writes_allowed()) {
+                volume().set_fault("SuperFX3 ROM write protection enabled.\r\n"
+                                   "NOR and QSPI ROM uploads disabled.\r\n"
+                                   "Saves and BOOTSEL firmware updates remain available.\r\n", true);
+            } else if (installer().probe()) {
+                if (installer().capacity() != fx3_qspi::layout().nor_size)
+                    volume().set_fault("SuperFX3 NOR capacity changed since startup.\r\n"
+                                       "Power-cycle to recalculate QSPI partitions.\r\n");
+                else
+                    volume().set_capacity(installer().capacity());
             } else {
                 format_probe_fault(installer().probe_info(), probe_us);
                 volume().set_fault(g_fault_readme);

@@ -42,3 +42,8 @@ inline void flash_range_program(uint32_t offset, const uint8_t* bytes, size_t si
 inline void flash_range_erase(uint32_t, size_t) {}
 inline void flash_range_program(uint32_t, const uint8_t*, size_t) {}
 #endif
+
+inline void flash_do_cmd(const uint8_t*, uint8_t* rx, size_t count) {
+    const uint8_t id[]{0, 0xEF, 0x40, 0x16};
+    for (size_t i = 0; i < count; ++i) rx[i] = i < sizeof(id) ? id[i] : 0;
+}

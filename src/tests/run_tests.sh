@@ -229,11 +229,11 @@ build_usb_block_order_tests() {
 
 build_snes_rom_installer_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${CORE_INCLUDES[@]}" \
-        -DSDK_TEST_FLASH_EMULATION -DSDK_TEST_FX_ROM_PROGRAMMING \
+        -DSDK_TEST_FLASH_EMULATION -DSDK_TEST_FX_ROM_PROGRAMMING "$@" \
         tests/snes_rom_installer_tests.cpp "${STORAGE_SOURCES[@]}" \
         platform/rp2350/qspi_rom.cpp \
         platform/rp2350/qspi_bus.cpp \
-        tests/stubs/isolated_hardware.cpp -o "$BUILD/snes_rom_installer_tests"
+        tests/stubs/isolated_hardware.cpp -o "$BUILD/${FX3_INSTALLER_TEST_OUTPUT:-snes_rom_installer_tests}"
 }
 
 build_production_stub() {
@@ -311,6 +311,8 @@ run_stage "RUN register_backend_tests" "$BUILD/register_backend_tests"
 
 echo
 echo "== QSPI save journal tests =="
+run_stage "CXX variable QSPI layouts" "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${CORE_INCLUDES[@]}" tests/qspi_layout_tests.cpp -o "$BUILD/qspi_layout_tests"
+run_stage "RUN variable QSPI layouts" "$BUILD/qspi_layout_tests"
 run_stage "CXX save_journal_tests" build_save_journal_tests
 run_stage "RUN save_journal_tests" "$BUILD/save_journal_tests"
 run_stage "CXX QSPI save integration" build_qspi_save_integration_tests
@@ -333,6 +335,8 @@ run_stage "CXX USB block ordering" build_usb_block_order_tests
 run_stage "RUN USB block ordering" "$BUILD/usb_block_order_tests"
 run_stage "CXX NOR installer integration" build_snes_rom_installer_tests
 run_stage "RUN NOR installer integration" "$BUILD/snes_rom_installer_tests"
+FX3_INSTALLER_TEST_OUTPUT=rom_write_protection_tests run_stage "CXX ROM write protection" build_snes_rom_installer_tests -DSUPERFX3_ROM_WRITE_PROTECTED=1
+run_stage "RUN ROM write protection" "$BUILD/rom_write_protection_tests"
 
 echo
 echo "== Full production strict stub link =="

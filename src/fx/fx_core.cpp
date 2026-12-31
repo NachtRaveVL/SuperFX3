@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "fx_core.h"
+#include "fx_timing.h"
 #include "pico.h"
 
 void SuperFx::init(const FxConfig& config, const FxBackend& backend) {
@@ -48,6 +49,10 @@ void SuperFx::reset() {
     timing_initialized_ = false;
     last_master_clock_ = 0;
     target_cycles_ = 0;
+    wall_initialized_ = false;
+    wall_last_us_ = 0;
+    wall_fraction_ = 0;
+    wall_target_ = 0;
 
     if (backend_.set_irq) backend_.set_irq(backend_.context, false);
 }
@@ -55,9 +60,17 @@ void SuperFx::reset() {
 void SuperFx::execute() {
     // The GSU is a one-byte prefetch pipeline: execute the old buffer while
     // read_opcode() fills it with the byte currently addressed by R15.
+    const uint64_t before = state_.cycles;
+    const bool alt1 = state_.flags.alt1, alt2 = state_.flags.alt2;
     const uint8_t opcode = read_opcode();
 
     execute_opcode(opcode);
+    if (config_.timing == FxTiming::Accurate) {
+        const uint32_t minimum = fx_timing::minimum_ticks(opcode, state_.clock_select, state_.high_speed, alt1, alt2);
+        const uint64_t actual = state_.cycles - before;
+        if (actual < minimum)
+            step(static_cast<uint32_t>(minimum - actual));
+    }
 
     // Branches, jumps, and explicit R15 writes already supplied the next PC.
     if (r15_changed_)
@@ -132,6 +145,42 @@ void SuperFx::run_accurate(uint32_t snes_master_clock) {
         const uint64_t remaining = target_cycles_ - state_.cycles;
         step(static_cast<uint32_t>(remaining));
     }
+}
+
+void SuperFx::run_realtime(uint32_t now_us, uint32_t master_hz) {
+    if (!state_.flags.running) {
+        wall_initialized_ = false;
+        return;
+    }
+    if (!wall_initialized_) {
+        // Idle time cannot become a backlog of instructions when GO is written.
+        wall_initialized_ = true;
+        wall_last_us_ = now_us;
+        wall_target_ = state_.cycles + 1u;
+        wall_fraction_ = 0;
+    }
+    uint32_t elapsed = now_us - wall_last_us_;
+    wall_last_us_ = now_us;
+    if (elapsed > fx_timing::MAX_CATCHUP_US)
+        elapsed = fx_timing::MAX_CATCHUP_US;
+    if (elapsed) {
+        const uint64_t scaled = static_cast<uint64_t>(elapsed) * master_hz + wall_fraction_;
+        wall_target_ += scaled / 1000000u;
+        wall_fraction_ = static_cast<uint32_t>(scaled % 1000000u);
+    }
+    // An overloaded interpreter must not accumulate unbounded catch-up debt.
+    const uint64_t maximum = state_.cycles + static_cast<uint64_t>(master_hz) *
+        fx_timing::MAX_CATCHUP_US / 1000000u;
+    if (wall_target_ > maximum)
+        wall_target_ = maximum;
+    if (state_.cycles < wall_target_) {
+        if (!stopped_)
+            execute();
+        else
+            step(static_cast<uint32_t>(wall_target_ - state_.cycles));
+    }
+    if (!state_.flags.running)
+        wall_initialized_ = false;
 }
 
 void SuperFx::run_unlimited(uint32_t instruction_budget) {
