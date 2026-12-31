@@ -7,6 +7,8 @@
 #include "../platform/rp2350/qspi_save.h"
 #include "../storage/fx3_save_journal.h"
 
+static constexpr unsigned PROGRAMS_PER_SAVE = fx3_save::PAYLOAD_SIZE / fx3_save::TRANSFER_SIZE + 1u;
+
 static TestSuperFx fx;
 static std::atomic<uint8_t> ram[fx3_save::PAYLOAD_SIZE]{};
 static bool irq = false;
@@ -97,7 +99,7 @@ int main() {
     prepare();
     fx.run_unlimited(32);
     test_require(saves == 1 && returned && !fx.running() && !fx.state().r[15] &&
-                     !fx.state().save_failed && !irq && sdk_flash::programs == 2,
+                     !fx.state().save_failed && !irq && sdk_flash::programs == PROGRAMS_PER_SAVE,
                  "official SAVE_AND_STOP failed");
     check_prefix();
     // Boot restores the drained store, both plot caches, and locked snapshot data.
@@ -108,7 +110,7 @@ int main() {
 
     prepare(true);
     fx.execute();
-    test_require(irq && fx.state().flags.irq && sdk_flash::programs == 2,
+    test_require(irq && fx.state().flags.irq && sdk_flash::programs == PROGRAMS_PER_SAVE,
                  "compatibility completion/unchanged-save suppression failed");
     check_prefix();
     prepare(true, true);

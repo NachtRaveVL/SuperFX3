@@ -61,6 +61,7 @@ UsbRomVolume	KEYWORD1
 abort	KEYWORD2
 aot_enabled	KEYWORD2
 append	KEYWORD2
+append_atomic	KEYWORD2
 begin	KEYWORD2
 block_count	KEYWORD2
 blocked_rom_value	KEYWORD2
@@ -74,6 +75,7 @@ cpu_read	KEYWORD2
 cpu_rom_read	KEYWORD2
 cpu_write	KEYWORD2
 crc32	KEYWORD2
+crc32_atomic	KEYWORD2
 dq_mismatch	KEYWORD2
 eject	KEYWORD2
 ejected	KEYWORD2
@@ -168,6 +170,7 @@ read_id	KEYWORD2
 read_only	KEYWORD2
 reset	KEYWORD2
 restore	KEYWORD2
+restore_atomic	KEYWORD2
 rom_access_allowed	KEYWORD2
 rom_writes_allowed	KEYWORD2
 run	KEYWORD2
@@ -429,6 +432,7 @@ SUPERFX3_PAL	LITERAL1
 SUPERFX3_ROM_WRITE_PROTECTED	LITERAL1
 TileBytes	LITERAL1
 Timeout	LITERAL1
+TRANSFER_SIZE	LITERAL1
 UnalignedGeometry	LITERAL1
 Unavailable	LITERAL1
 Underrun	LITERAL1

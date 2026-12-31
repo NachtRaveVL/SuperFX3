@@ -7,6 +7,8 @@
 #include "../platform/rp2350/qspi_save.h"
 #include "../storage/fx3_save_journal.h"
 
+static constexpr unsigned PROGRAMS_PER_SAVE = fx3_save::PAYLOAD_SIZE / fx3_save::TRANSFER_SIZE + 1u;
+
 static bool usb = false;
 
 static unsigned pauses = 0, resumes = 0;
@@ -30,10 +32,10 @@ int main() {
     test_require(!sdk_flash::programs, "live game was paused to save");
     sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, false);
     qspi_save_task();
-    test_require(qspi_save_last_ok() && sdk_flash::programs == 2 && pauses == resumes,
+    test_require(qspi_save_last_ok() && sdk_flash::programs == PROGRAMS_PER_SAVE && pauses == resumes,
                  "reset did not commit and release resources");
     qspi_save_task();
-    test_require(sdk_flash::programs == 2, "held reset repeatedly wore flash");
+    test_require(sdk_flash::programs == PROGRAMS_PER_SAVE, "held reset repeatedly wore flash");
     ram[42].store(0);
     qspi_save_init(ram);
     test_require(ram[42].load() == 0xA5, "boot restore failed");
@@ -41,20 +43,20 @@ int main() {
     ram[42].store(0x99);
     sdk_flash::fail_enter = true;
     qspi_save_task();
-    test_require(!qspi_save_last_ok() && pauses == resumes && sdk_flash::programs == 2,
+    test_require(!qspi_save_last_ok() && pauses == resumes && sdk_flash::programs == PROGRAMS_PER_SAVE,
                  "flash-safety failure was not handled");
     sdk_flash::fail_enter = false;
     sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, true);
     qspi_save_task();
     sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, false);
     qspi_save_task();
-    test_require(qspi_save_last_ok() && sdk_flash::programs == 4, "save retry failed");
+    test_require(qspi_save_last_ok() && sdk_flash::programs == 2u * PROGRAMS_PER_SAVE, "save retry failed");
 
     ram[100].store(0x33);
     usb = true;
     sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
     qspi_save_task();
-    test_require(qspi_save_last_ok() && sdk_flash::programs == 6,
+    test_require(qspi_save_last_ok() && sdk_flash::programs == 3u * PROGRAMS_PER_SAVE,
                  "USB-powered console disconnect did not save");
     ram[100].store(0);
     qspi_save_init(ram);

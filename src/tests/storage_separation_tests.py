@@ -35,6 +35,9 @@ def main() -> None:
     reject(save_header, "set_busy_irq", "QSPI journal exposes a busy-IRQ API")
     wrapper = (ROOT / "platform/rp2350/qspi_save.cpp").read_text()
     reject(wrapper, "snes_busy_irq_write", "QSPI saves signal busy IRQ")
+    require(wrapper, "g_transfer[fx3_save::TRANSFER_SIZE]", "save has no bounded staging buffer")
+    reject(wrapper, "[fx3_save::PAYLOAD_SIZE]", "save duplicates the full cartridge SRAM")
+    require(wrapper, "fx3_save::append_atomic(flash(), g_ram", "save does not stream frozen SRAM")
     require(wrapper, "flash_safe_execute(save_snapshot", "save bypasses SDK core lockout")
     require(wrapper, "PICO_FLASH_ASSUME_CORE0_SAFE || PICO_FLASH_ASSUME_CORE1_SAFE",
             "save permits an unproven core-safe SDK override")

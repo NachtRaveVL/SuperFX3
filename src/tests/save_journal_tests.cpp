@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <atomic>
+#include <utility>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -20,6 +22,8 @@ struct TestFlash {
     uint32_t erased_size = 0;
     bool fail_program = false;
     bool fail_erase = false;
+    size_t fail_program_at = SIZE_MAX;
+    std::vector<std::pair<uint32_t, uint32_t>> programs;
 };
 
 static bool erase_flash(void* context, uint32_t offset, uint32_t size) {
@@ -40,7 +44,7 @@ static bool erase_flash(void* context, uint32_t offset, uint32_t size) {
 
 static bool program_flash(void* context, uint32_t offset, const uint8_t* data, uint32_t size) {
     auto& flash = *static_cast<TestFlash*>(context);
-    if (flash.fail_program || !data ||
+    if (flash.fail_program || flash.programs.size() == flash.fail_program_at || !data ||
         (offset & (fx3_qspi::FLASH_PAGE_SIZE - 1u)) ||
         (size & (fx3_qspi::FLASH_PAGE_SIZE - 1u)) ||
         offset > flash.bytes.size() || size > flash.bytes.size() - offset) {
@@ -52,6 +56,7 @@ static bool program_flash(void* context, uint32_t offset, const uint8_t* data, u
             return false;
         flash.bytes[offset + i] &= data[i];
     }
+    flash.programs.emplace_back(offset, size);
     return true;
 }
 
@@ -264,7 +269,88 @@ static void test_expanded_and_small_journal() {
     }
 }
 
+static void test_chunked_atomic_save() {
+    TestFlash storage;
+    auto flash = make_flash(storage);
+    const auto original = snapshot(0x21);
+    static std::atomic<uint8_t> ram[fx3_save::PAYLOAD_SIZE]{};
+    alignas(4) static uint8_t transfer[fx3_save::TRANSFER_SIZE];
+    std::vector<uint8_t> input(fx3_save::PAYLOAD_SIZE);
+    std::vector<uint8_t> output(fx3_save::PAYLOAD_SIZE);
+    fx3_save::Record record{};
+    static constexpr uint32_t CHUNKS = fx3_save::PAYLOAD_SIZE / fx3_save::TRANSFER_SIZE;
+    static_assert(fx3_save::TRANSFER_SIZE == 16u * 1024u);
+
+    ram[0].store(0xA5);
+    test_require(!fx3_save::restore_atomic(flash, ram, fx3_save::PAYLOAD_SIZE) && ram[0] == 0xA5,
+                 "empty journal modified live SRAM");
+    test_require(!fx3_save::append_atomic(flash, ram, fx3_save::PAYLOAD_SIZE - 1u, transfer) &&
+                     storage.programs.empty(), "invalid atomic snapshot caused writes");
+
+    test_require(fx3_save::append(flash, original.data(), original.size()) &&
+                     fx3_save::restore_atomic(flash, ram, fx3_save::PAYLOAD_SIZE),
+                 "atomic restore cannot read existing journal format");
+    for (uint32_t i = 0; i < fx3_save::PAYLOAD_SIZE; ++i)
+        test_require(ram[i].load() == original[i], "atomic restore changed existing save bytes");
+
+    // Distinct chunk contents expose offset/repeated-buffer mistakes.
+    for (uint32_t i = 0; i < fx3_save::PAYLOAD_SIZE; ++i) {
+        input[i] = static_cast<uint8_t>(i * 17u + (i >> 8u) * 5u + (i >> 14u) * 71u);
+        ram[i].store(input[i]);
+    }
+    test_require(fx3_save::crc32_atomic(ram, fx3_save::PAYLOAD_SIZE) ==
+                     fx3_save::crc32(input.data(), input.size()),
+                 "atomic and contiguous CRCs differ");
+    storage.programs.clear();
+    test_require(fx3_save::append_atomic(flash, ram, fx3_save::PAYLOAD_SIZE, transfer, &record) &&
+                     record.slot == 1 && record.sequence == 1 &&
+                     storage.programs.size() == CHUNKS + 1u,
+                 "bounded SRAM append failed");
+    const uint32_t slot_start = flash.save_offset + fx3_save::SLOT_SIZE;
+    for (uint32_t i = 0; i < CHUNKS; ++i)
+        test_require(storage.programs[i].first == slot_start + fx3_save::HEADER_SIZE +
+                         i * fx3_save::TRANSFER_SIZE &&
+                     storage.programs[i].second == sizeof(transfer),
+                     "save chunk offset/size mismatch");
+    test_require(storage.programs.back().first == slot_start &&
+                     storage.programs.back().second == fx3_save::HEADER_SIZE,
+                 "commit header was not written last");
+    test_require(fx3_save::restore(flash, output.data(), output.size()) && output == input,
+                 "chunked journal format differs from the existing format");
+
+    ram[fx3_save::PAYLOAD_SIZE - 1u].store(0xA6);
+    storage.programs.clear();
+    storage.fail_program_at = 3;
+    test_require(!fx3_save::append_atomic(flash, ram, fx3_save::PAYLOAD_SIZE, transfer) &&
+                     fx3_save::scan(flash).slot == 1,
+                 "interrupted payload displaced last valid snapshot");
+    const uint32_t dirty_slot = flash.save_offset + 2u * fx3_save::SLOT_SIZE;
+    test_require(std::all_of(storage.bytes.begin() + dirty_slot,
+                             storage.bytes.begin() + dirty_slot + fx3_save::HEADER_SIZE,
+                             [](uint8_t value) { return value == 0xFF; }),
+                 "partial payload wrote a commit header");
+    storage.programs.clear();
+    storage.fail_program_at = CHUNKS;
+    test_require(!fx3_save::append_atomic(flash, ram, fx3_save::PAYLOAD_SIZE, transfer) &&
+                     fx3_save::scan(flash).slot == 1,
+                 "interrupted commit displaced last valid snapshot");
+    test_require(fx3_save::restore_atomic(flash, ram, fx3_save::PAYLOAD_SIZE) &&
+                     ram[fx3_save::PAYLOAD_SIZE - 1u] == input.back(),
+                 "restore accepted an uncommitted snapshot");
+    storage.fail_program_at = SIZE_MAX;
+    ram[fx3_save::PAYLOAD_SIZE - 1u].store(0xA6);
+    test_require(fx3_save::append_atomic(flash, ram, fx3_save::PAYLOAD_SIZE, transfer, &record) &&
+                     record.slot == 2 && record.sequence == 2,
+                 "retry after partial payload/commit failed");
+    storage.bytes[flash.save_offset + record.slot * fx3_save::SLOT_SIZE +
+                  fx3_save::HEADER_SIZE + fx3_save::PAYLOAD_SIZE - 1u] ^= 1u;
+    test_require(fx3_save::restore_atomic(flash, ram, fx3_save::PAYLOAD_SIZE, &record) &&
+                     record.slot == 1 && ram[fx3_save::PAYLOAD_SIZE - 1u] == input.back(),
+                 "atomic restore ignored CRC fallback");
+}
+
 int main() {
+    test_chunked_atomic_save();
     test_expanded_and_small_journal();
     test_empty_and_input_validation();
     test_append_restore_and_crc_fallback();

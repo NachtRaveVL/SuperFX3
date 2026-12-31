@@ -24,7 +24,7 @@
 
 namespace {
 std::atomic<uint8_t>* g_ram = nullptr;
-alignas(4) uint8_t g_snapshot[fx3_save::PAYLOAD_SIZE];
+alignas(4) uint8_t g_transfer[fx3_save::TRANSFER_SIZE];
 uint32_t g_saved_crc = 0;
 bool g_last_usb = false;
 bool g_last_reset = false;
@@ -67,16 +67,14 @@ fx3_save::QspiFlash flash() {
 
 void save_snapshot(void*) {
     // flash_safe_execute parks the OTHER core and disables local interrupts
-    // through snapshot capture, commit and verification. Both cores register
+    // through CRC calculation, chunked commit and verification. Both cores register
     // SDK lockout victims. Only SDK SRAM/ROM routines run while XIP is disabled;
     // flash_range_* restores XIP before returning to journal code or verification.
     // PIO/DMA must not access QSPI or mutate g_ram independently during this call.
     g_safe = true;
-    for (uint32_t i = 0; i < sizeof(g_snapshot); ++i)
-        g_snapshot[i] = g_ram[i].load(std::memory_order_relaxed);
-    const uint32_t crc = fx3_save::crc32(g_snapshot, sizeof(g_snapshot));
+    const uint32_t crc = fx3_save::crc32_atomic(g_ram, fx3_save::PAYLOAD_SIZE);
     if (!g_have_save || crc != g_saved_crc) {
-        g_ok = fx3_save::append(flash(), g_snapshot, sizeof(g_snapshot));
+        g_ok = fx3_save::append_atomic(flash(), g_ram, fx3_save::PAYLOAD_SIZE, g_transfer);
         if (g_ok) {
             g_saved_crc = crc;
             g_have_save = true;
@@ -89,15 +87,8 @@ void save_snapshot(void*) {
 void qspi_save_init(std::atomic<uint8_t>* ram, bool enabled) {
     g_ram = ram;
     g_enabled = enabled;
-    g_have_save = enabled && fx3_save::restore(flash(), g_snapshot, sizeof(g_snapshot));
-    if (g_have_save) {
-        for (uint32_t i = 0; i < sizeof(g_snapshot); ++i)
-            ram[i].store(g_snapshot[i], std::memory_order_relaxed);
-    } else {
-        for (uint32_t i = 0; i < sizeof(g_snapshot); ++i)
-            g_snapshot[i] = ram[i].load(std::memory_order_relaxed);
-    }
-    g_saved_crc = fx3_save::crc32(g_snapshot, sizeof(g_snapshot));
+    g_have_save = enabled && fx3_save::restore_atomic(flash(), ram, fx3_save::PAYLOAD_SIZE);
+    g_saved_crc = fx3_save::crc32_atomic(ram, fx3_save::PAYLOAD_SIZE);
     g_last_usb = gpio_get(SNES_PRES_PIN) != SNES_PRES_ACTIVE_LEVEL;
     g_last_reset = false;
     g_ok = true;

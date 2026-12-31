@@ -86,19 +86,31 @@ bool slot_erased(const QspiFlash& flash, uint32_t slot) {
     return range_valid(flash, offset, SLOT_SIZE) && erased(flash.bytes + offset, SLOT_SIZE);
 }
 
+template <typename ReadByte>
+uint32_t crc32_bytes(size_t size, ReadByte read) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= read(i);
+        for (uint8_t bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
 } // namespace
 
 uint32_t crc32(const uint8_t* data, size_t size) {
     if (!data && size)
         return 0;
+    return crc32_bytes(size, [data](size_t i) { return data[i]; });
+}
 
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < size; ++i) {
-        crc ^= data[i];
-        for (uint8_t bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-    }
-    return crc ^ 0xFFFFFFFFu;
+uint32_t crc32_atomic(const std::atomic<uint8_t>* data, size_t size) {
+    if (!data && size)
+        return 0;
+    return crc32_bytes(size, [data](size_t i) {
+        return data[i].load(std::memory_order_relaxed);
+    });
 }
 
 Record scan(const QspiFlash& flash) {
@@ -143,9 +155,27 @@ bool restore(const QspiFlash& flash, uint8_t* destination, size_t destination_si
     return true;
 }
 
-bool append(const QspiFlash& flash, const uint8_t* snapshot, size_t snapshot_size,
-            Record* written_record) {
-    if (!snapshot || snapshot_size != PAYLOAD_SIZE || !flash.erase || !flash.program ||
+bool restore_atomic(const QspiFlash& flash, std::atomic<uint8_t>* destination,
+                    size_t destination_size, Record* restored_record) {
+    if (!destination || destination_size != PAYLOAD_SIZE)
+        return false;
+    const Record record = scan(flash);
+    if (!record.valid)
+        return false;
+
+    const uint8_t* payload = flash.bytes + slot_offset(flash, record.slot) + HEADER_SIZE;
+    for (uint32_t i = 0; i < PAYLOAD_SIZE; ++i)
+        destination[i].store(payload[i], std::memory_order_relaxed);
+    if (restored_record)
+        *restored_record = record;
+    return true;
+}
+
+namespace {
+template <typename WritePayload>
+bool append_record(const QspiFlash& flash, uint32_t crc,
+                   WritePayload write_payload, Record* written_record) {
+    if (!flash.erase || !flash.program ||
         flash.save_offset % fx3_qspi::FLASH_SECTOR_SIZE ||
         flash.save_size / SLOT_SIZE < 2u || !range_valid(flash, flash.save_offset, flash.save_size)) {
         return false;
@@ -177,17 +207,17 @@ bool append(const QspiFlash& flash, const uint8_t* snapshot, size_t snapshot_siz
 
     // Payload first, header last. A reset or power loss before the final page
     // leaves no committed header, so the partially written slot is skipped.
-    if (!flash.program(flash.context, offset + HEADER_SIZE, snapshot, PAYLOAD_SIZE))
+    if (!write_payload(offset + HEADER_SIZE))
         return false;
 
-    uint8_t header[HEADER_SIZE];
+    alignas(4) uint8_t header[HEADER_SIZE];
     std::memset(header, 0xFF, sizeof(header));
     write_u32(header + MAGIC_OFFSET, MAGIC);
     write_u32(header + VERSION_OFFSET, FORMAT_VERSION);
     write_u32(header + HEADER_SIZE_OFFSET, HEADER_SIZE);
     write_u32(header + SEQUENCE_OFFSET, sequence);
     write_u32(header + PAYLOAD_SIZE_OFFSET, PAYLOAD_SIZE);
-    write_u32(header + CRC_OFFSET, crc32(snapshot, snapshot_size));
+    write_u32(header + CRC_OFFSET, crc);
     write_u32(header + COMMIT_OFFSET, COMMITTED);
 
     if (!flash.program(flash.context, offset, header, sizeof(header)))
@@ -200,6 +230,36 @@ bool append(const QspiFlash& flash, const uint8_t* snapshot, size_t snapshot_siz
     if (written_record)
         *written_record = Record{true, sequence, target_slot};
     return true;
+}
+
+} // namespace
+
+bool append(const QspiFlash& flash, const uint8_t* snapshot, size_t snapshot_size,
+            Record* written_record) {
+    if (!snapshot || snapshot_size != PAYLOAD_SIZE)
+        return false;
+    return append_record(flash, crc32(snapshot, snapshot_size),
+        [&](uint32_t offset) {
+            return flash.program(flash.context, offset, snapshot, PAYLOAD_SIZE);
+        }, written_record);
+}
+
+bool append_atomic(const QspiFlash& flash, const std::atomic<uint8_t>* snapshot,
+                   size_t snapshot_size, uint8_t (&transfer)[TRANSFER_SIZE],
+                   Record* written_record) {
+    if (!snapshot || snapshot_size != PAYLOAD_SIZE)
+        return false;
+
+    return append_record(flash, crc32_atomic(snapshot, snapshot_size),
+        [&](uint32_t offset) {
+            for (uint32_t base = 0; base < PAYLOAD_SIZE; base += TRANSFER_SIZE) {
+                for (uint32_t i = 0; i < TRANSFER_SIZE; ++i)
+                    transfer[i] = snapshot[base + i].load(std::memory_order_relaxed);
+                if (!flash.program(flash.context, offset + base, transfer, TRANSFER_SIZE))
+                    return false;
+            }
+            return true;
+        }, written_record);
 }
 
 } // namespace fx3_save
