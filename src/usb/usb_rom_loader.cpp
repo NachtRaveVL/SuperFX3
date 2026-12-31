@@ -60,36 +60,83 @@ struct FaultReport {
 
 void format_probe_fault(const ParallelRomProbeInfo& info, uint64_t probe_us) {
     FaultReport report;
+    const auto bytes = [&report](const uint8_t* data, unsigned count) {
+        for (unsigned i = 0; i < count; ++i) {
+            if (i) report.append(" ");
+            report.hex(data[i], 2);
+        }
+    };
     report.append("SuperFX3 NOR fault - programming disabled\r\nReason: ");
     report.append(parallel_rom_probe_message(info.status));
-    report.append("\r\nCFI signature: ");
-    report.hex(info.signature[0], 2); report.append(" ");
-    report.hex(info.signature[1], 2); report.append(" ");
-    report.hex(info.signature[2], 2); report.append(" (expected 51 52 59)\r\n");
+    report.append("\r\nCFI signature (hex bytes): ");
+    bytes(info.signature, 3);
+    report.append(" (expected 51 52 59 hex bytes)\r\n");
     if (info.jedec_attempted) {
-        const ParallelRomId& id = info.jedec_id;
-        report.append("JEDEC autoselect (hex): ");
-        report.hex(id.manufacturer, 2); report.append(" ");
-        report.hex(id.device_code_1, 2); report.append(" ");
-        report.hex(id.device_code_2, 2); report.append(" ");
-        report.hex(id.device_code_3, 2); report.append("\r\n");
+        const auto& id = info.jedec_id;
+        const uint8_t data[]{id.manufacturer, id.device_code_1, id.device_code_2, id.device_code_3};
+        report.append("JEDEC ID (hex bytes): ");
+        bytes(data, 4); report.append("\r\n");
     }
-    report.append("CFI header (hex): command set "); report.hex(info.command_set, 4);
-    report.append("; size exponent "); report.hex(info.capacity_power, 2);
-    report.append("; regions "); report.hex(info.region_count, 2);
-    report.append("\r\nLast region "); report.hex(info.region, 2);
-    report.append("; sector bytes "); report.hex(info.sector_size, 8);
-    report.append("; sector count "); report.hex(info.sector_count, 8);
+    if (info.continuity.checked) {
+        const auto& c = info.continuity;
+        const bool valid = info.signature[0] == 'Q' && info.signature[1] == 'R' && info.signature[2] == 'Y';
+        report.append("Bus continuity: ");
+        report.append(c.failed(valid) ? "FAIL" : valid ? "PASS" : "INCONCLUSIVE");
+        report.append("\r\nDQ idle down/up (hex bytes): ");
+        report.hex(c.idle_down, 2); report.append("/"); report.hex(c.idle_up, 2);
+        report.append("\r\nDQ selected CFI down/up (hex bytes): ");
+        bytes(c.selected_down, 3); report.append(" / "); bytes(c.selected_up, 3);
+        report.append("\r\nDQ bias mismatch (8-bit hex mask): ");
+        report.hex(c.dq_mismatch(), 2);
+        report.append("\r\nRP2350 pad mismatches (hex masks): A (24-bit) ");
+        report.hex(c.address_mismatch, 6);
+        report.append("; DQ (8-bit) "); report.hex(c.write_data_mismatch, 2);
+        report.append("; CTRL (7-bit) "); report.hex(c.control_mismatch, 2);
+        report.append("; reset "); report.append(c.reset_low ? "LOW" : "HIGH");
+        report.append("\r\n");
+        if (c.control_mismatch) {
+            const char* signals[]{"/RD", "/WR", "/ROM_CE", "/A_OE", "/C_OE", "D_DIR", "/D_OE"};
+            report.append("Control suspects:");
+            for (unsigned i = 0; i < 7; ++i)
+                if (c.control_mismatch & (1u << i)) {
+                    report.append(" "); report.append(signals[i]);
+                }
+            report.append("\r\n");
+        }
+    }
+    report.append("Native continuity: ");
+    switch (info.die_continuity) {
+    case NorDieContinuity::NotIdentified: report.append("not run (device not identified)"); break;
+    case NorDieContinuity::Unsupported: report.append("not supported/verified"); break;
+    case NorDieContinuity::StatusFailed:
+        report.append("FAIL; status before (hex byte): ");
+        report.hex(info.status_before, 2); report.append(" (expected 80 hex byte)"); break;
+    case NorDieContinuity::Passed:
+    case NorDieContinuity::PatternFailed:
+        report.append(info.die_continuity == NorDieContinuity::Passed ? "PASS" : "FAIL");
+        report.append("; status before/after (hex bytes): ");
+        report.hex(info.status_before, 2); report.append("/"); report.hex(info.status_after, 2);
+        report.append(" (expected 80/81 hex bytes)"); break;
+    }
+    report.append("\r\n");
+    if (info.header_read) {
+        report.append("CFI command set (hex ID): "); report.hex(info.command_set, 4);
+        report.append("; size exponent (log2 bytes): "); report.decimal(info.capacity_power);
+        report.append("; erase regions: "); report.decimal(info.region_count); report.append(" regions\r\n");
+    }
+    if (info.region_read) {
+        report.append("Last erase region (zero-based index): "); report.decimal(info.region);
+        report.append("; sector size: "); report.decimal(info.sector_size); report.append(" bytes");
+        report.append("; sector count: "); report.decimal(info.sector_count); report.append(" sectors\r\n");
+    }
     const SnesNorResetTiming timing = snes_bus_nor_reset_timing();
-    report.append("\r\nRP2350 uptime (us): bus init "); report.decimal(timing.bus_init_us);
-    report.append("; CFI probe "); report.decimal(probe_us);
-    report.append("\r\nLast NOR reset (us uptime): asserted "); report.decimal(timing.asserted_us);
-    report.append("; released "); report.decimal(timing.released_us);
-    report.append("; ready "); report.decimal(timing.ready_us);
-    report.append("\r\nReset guard "); report.decimal(timing.guard_us);
-    report.append(" us; remaining wait "); report.decimal(timing.wait_us); report.append(" us");
-    report.append("\r\nUnread fields are zero. No erase/program attempted.\r\n"
-           "Reset or power-cycle the cartridge to retry the probe.\r\n");
+    report.append("RP2350 uptime: bus init "); report.decimal(timing.bus_init_us); report.append(" us");
+    report.append("; CFI probe "); report.decimal(probe_us); report.append(" us\r\n");
+    report.append("NOR reset: pulse "); report.decimal(timing.released_us - timing.asserted_us);
+    report.append(" us; guard "); report.decimal(timing.guard_us);
+    report.append(" us; wait "); report.decimal(timing.wait_us); report.append(" us\r\n");
+    report.append("Inspect NOR/RP2350 solder joints and bus connections.\r\n"
+                  "No erase/program attempted. Power-cycle to retry.\r\n");
     report.finish();
 }
 
@@ -157,8 +204,8 @@ void usb_rom_loader_set_startup_fault(const char* stage, const char* reason) {
     report.append(stage ? stage : "Unknown");
     report.append("\r\nReason: ");
     report.append(reason ? reason : "Unknown startup error");
-    report.append("\r\nRP2350 uptime (us): ");
-    report.decimal(time_us_64());
+    report.append("\r\nRP2350 uptime: ");
+    report.decimal(time_us_64()); report.append(" us");
     report.append("\r\nNo erase/program attempted.\r\n"
                   "Reset or power-cycle the cartridge to retry startup.\r\n");
     report.finish();

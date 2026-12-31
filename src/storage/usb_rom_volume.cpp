@@ -204,7 +204,7 @@ bool UsbRomVolume::read(uint32_t lba, uint8_t* data, size_t size) const {
         put16(data, 26, 64);
         put32(data, 32, block_count_);
         data[36] = 0x80; data[38] = 0x29;
-        put32(data, 39, 0x53335833u);
+        put32(data, 39, read_only() ? 0x46583302u : 0x46583301u);
         memcpy(data + 43, read_only() ? "FX3FAILED  " : "SUPERFX3   ", 11);
         memcpy(data + 54, fat12_ ? "FAT12   " : "FAT16   ", 8);
         data[510] = 0x55; data[511] = 0xAA;

@@ -10,6 +10,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct ParallelRomContinuity {
+    bool checked = false;
+    uint8_t idle_down = 0;
+    uint8_t idle_up = 0;
+    uint8_t selected_down[3]{};
+    uint8_t selected_up[3]{};
+    uint32_t address_mismatch = 0;
+    uint8_t write_data_mismatch = 0;
+    uint8_t control_mismatch = 0;
+    bool reset_low = false;
+
+    uint8_t dq_mismatch() const;
+    bool failed(bool valid_signature) const;
+};
+
+enum class NorDieContinuity : uint8_t {
+    NotIdentified, Unsupported, StatusFailed, PatternFailed, Passed
+};
+
 struct ParallelRomBus {
     void* context;
     uint8_t (*read)(void* context, uint32_t address);
@@ -17,6 +36,7 @@ struct ParallelRomBus {
     uint64_t (*time_us)(void* context);
     void (*service)(void* context);
     void (*delay_us)(void* context, uint32_t us) = nullptr;
+    ParallelRomContinuity (*check_continuity)(void* context) = nullptr;
 };
 
 struct ParallelRomId {
@@ -29,6 +49,7 @@ struct ParallelRomId {
 enum class ParallelRomProbeStatus : uint8_t {
     NotProbed,
     NoCfiSignature,
+    ContinuityFailed,
     UnsupportedCommandSet,
     UnsupportedCapacity,
     InvalidRegionCount,
@@ -43,6 +64,12 @@ struct ParallelRomProbeInfo {
     uint8_t signature[3]{};
     ParallelRomId jedec_id{};
     bool jedec_attempted = false;
+    ParallelRomContinuity continuity{};
+    NorDieContinuity die_continuity = NorDieContinuity::NotIdentified;
+    uint8_t status_before = 0;
+    uint8_t status_after = 0;
+    bool header_read = false;
+    bool region_read = false;
     uint16_t command_set = 0;
     uint8_t capacity_power = 0;
     uint8_t region_count = 0;
@@ -85,6 +112,7 @@ private:
     bool wait_ready(uint32_t address, uint8_t expected, uint64_t timeout_us) const;
     void command(uint32_t address, uint8_t data) const;
     void delay_us(uint32_t us) const;
+    bool check_die_continuity();
 
     struct EraseRegion {
         uint32_t base; ///< Start of this contiguous erase region.

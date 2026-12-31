@@ -17,12 +17,17 @@ bool started = true;
 uint32_t bus_acquisitions = 0;
 bool valid = false;
 bool query = false;
+bool native = false;
+bool status_selected = false;
+unsigned pattern_writes = 0;
 bool autoselect = false;
 unsigned unlock_step = 0;
 uint32_t probes = 0;
 std::vector<std::pair<uint32_t, uint8_t>> writes;
 
 uint8_t read(void*, uint32_t address) {
+    if (status_selected)
+        return 0x80;
     if (autoselect) {
         switch (address) {
         case 0x00: return 0x01;
@@ -50,6 +55,7 @@ uint8_t read(void*, uint32_t address) {
     case 0x80: return 'P';
     case 0x82: return 'R';
     case 0x84: return 'I';
+    case 0x8A: return native ? 0x20 : 0x10;
     case 0x9E: return 2;
     default: return 0;
     }
@@ -62,6 +68,7 @@ void write(void*, uint32_t address, uint8_t data) {
     } else if (address == 0 && data == 0xF0) {
         query = false;
         autoselect = false;
+        status_selected = false;
         unlock_step = 0;
     } else if (unlock_step == 0 && address == 0xAAA && data == 0xAA) {
         unlock_step = 1;
@@ -70,16 +77,33 @@ void write(void*, uint32_t address, uint8_t data) {
     } else if (unlock_step == 2 && address == 0xAAA && data == 0x90) {
         autoselect = true;
         unlock_step = 0;
+    } else if (native && address == 0xAAA && (data == 0x70 || data == 0x71)) {
+        status_selected = data == 0x70;
+    } else if (native && ((address == 0x5554AB && data == 0xFF) ||
+                          (address == 0x2AAB54 && data == 0x00))) {
+        ++pattern_writes;
+        status_selected = false;
     } else {
         test_require(false, "probe attempted destructive NOR operation");
     }
 }
 uint64_t time(void*) { return 0; }
+ParallelRomContinuity check_continuity(void*) {
+    test_require(query, "continuity check outside CFI mode");
+    ParallelRomContinuity c{};
+    c.checked = true;
+    c.idle_up = 0xFF;
+    for (unsigned i = 0; i < 3; ++i) {
+        c.selected_down[i] = valid ? static_cast<uint8_t>("QRY"[i]) : 0xF7;
+        c.selected_up[i] = valid ? static_cast<uint8_t>("QRY"[i]) : 0xFF;
+    }
+    return c;
+}
 }
 
 ParallelRomBus parallel_rom_gpio_bus() {
     ++bus_acquisitions;
-    return {nullptr, read, write, time, nullptr};
+    return {nullptr, read, write, time, nullptr, nullptr, check_continuity};
 }
 bool snes_bus_usb_mode() { return started && !present; }
 bool snes_bus_fault_usb_mode() { return !started && !present; }
@@ -149,7 +173,32 @@ static void test_startup_fault() {
     std::puts("usb_startup_fault_tests: PASS");
 }
 
-int main(int argc, char**) {
+static void test_native_fault() {
+    valid = native = true;
+    usb_rom_loader_init();
+    usb_rom_loader_set_enabled(true);
+    for (unsigned i = 0; i < 100; ++i) {
+        usb_rom_loader_set_enabled(true);
+        usb_rom_loader_task();
+    }
+    test_require(probes == 1 && pattern_writes == 2 &&
+                 tud_msc_test_unit_ready_cb(0) && !tud_msc_is_writable_cb(0),
+                 "native continuity failure did not latch fault media");
+    std::array<char, 1025> report{};
+    test_require(tud_msc_read10_cb(0, 81, 0, report.data(), 1024) == 1024 &&
+                 std::strstr(report.data(), "Bus continuity: PASS") &&
+                 std::strstr(report.data(), "Native continuity: FAIL; status before/after (hex bytes): 80/80") &&
+                 std::strstr(report.data(), "sector size: 65536 bytes") &&
+                 std::strstr(report.data(), "No erase/program attempted. Power-cycle to retry."),
+                 "native fault report incomplete");
+    std::puts("usb_native_continuity_tests: PASS");
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "native") == 0) {
+        test_native_fault();
+        return 0;
+    }
     if (argc > 1) {
         test_startup_fault();
         return 0;
@@ -169,14 +218,17 @@ int main(int argc, char**) {
     test_require(tud_msc_read10_cb(0, 0, 0, block.data(), block.size()) == 512 &&
                  std::memcmp(block.data() + 43, "FX3FAILED  ", 11) == 0,
                  "diagnostic FAT volume label missing");
+    const std::array<uint8_t, 4> fault_serial{block[39], block[40], block[41], block[42]};
     std::array<char, 1025> report{};
     test_require(tud_msc_read10_cb(0, 81, 0, report.data(), 1024) == 1024 &&
                  std::strstr(report.data(), "FF FF FF") &&
                  std::strstr(report.data(), "No valid CFI QRY signature") &&
-                 std::strstr(report.data(), "JEDEC autoselect (hex): 01 7E 10 00") &&
-                 std::strstr(report.data(), "bus init 5000; CFI probe 7200") &&
-                 std::strstr(report.data(), "asserted 6000; released 6001; ready 7001") &&
-                 std::strstr(report.data(), "Reset guard 1000 us; remaining wait 1000 us") &&
+                 std::strstr(report.data(), "JEDEC ID (hex bytes): 01 7E 10 00") &&
+                 std::strstr(report.data(), "bus init 5000 us; CFI probe 7200 us") &&
+                 std::strstr(report.data(), "NOR reset: pulse 1 us; guard 1000 us; wait 1000 us") &&
+                 std::strstr(report.data(), "Bus continuity: FAIL") &&
+                 std::strstr(report.data(), "DQ bias mismatch (8-bit hex mask): 08") &&
+                 std::strstr(report.data(), "Native continuity: not run") &&
                  std::strstr(report.data(), "No erase/program attempted."),
                  "fault README omitted actual CFI bytes, reason, or timing");
     for (uint32_t lba : {0u, 1u, 65u, 89u})
@@ -194,7 +246,8 @@ int main(int argc, char**) {
     usb_rom_loader_set_enabled(true);
     test_require(probes == 2 && tud_msc_is_writable_cb(0) &&
                  tud_msc_read10_cb(0, 0, 0, block.data(), block.size()) == 512 &&
-                 std::memcmp(block.data() + 43, "SUPERFX3   ", 11) == 0,
+                 std::memcmp(block.data() + 43, "SUPERFX3   ", 11) == 0 &&
+                 std::memcmp(block.data() + 39, fault_serial.data(), 4) != 0,
                  "fresh standalone session did not recover from fault using mixed geometry");
     std::puts("usb_nor_fault_tests: PASS");
 }

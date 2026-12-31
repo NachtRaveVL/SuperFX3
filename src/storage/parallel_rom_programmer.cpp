@@ -18,6 +18,9 @@ constexpr uint8_t CMD_ERASE_SETUP = 0x80;
 constexpr uint8_t CMD_CHIP_ERASE = 0x10;
 constexpr uint8_t CMD_SECTOR_ERASE = 0x30;
 constexpr uint8_t CMD_CFI_QUERY = 0x98;
+constexpr uint8_t CMD_STATUS_READ = 0x70;
+constexpr uint8_t CMD_STATUS_CLEAR = 0x71;
+constexpr uint8_t CFI_SIGNATURE[]{'Q', 'R', 'Y'};
 // Conservative command-mode settling guards, not flash access timings
 // or hardware reset delays. Used only for reset/identification commands.
 constexpr uint32_t RESET_COMMAND_SETTLE_US = 50;
@@ -27,9 +30,29 @@ constexpr uint8_t DQ7 = 0x80;
 constexpr uint8_t DQ5 = 0x20;
 }
 
+uint8_t ParallelRomContinuity::dq_mismatch() const {
+    uint8_t mask = static_cast<uint8_t>(idle_down | static_cast<uint8_t>(~idle_up));
+    for (unsigned i = 0; i < 3; ++i)
+        mask = static_cast<uint8_t>(mask | (selected_down[i] ^ selected_up[i]));
+    return mask;
+}
+
+bool ParallelRomContinuity::failed(bool valid_signature) const {
+    if (!checked)
+        return false;
+    if (dq_mismatch() || address_mismatch || write_data_mismatch || control_mismatch || reset_low)
+        return true;
+    if (valid_signature)
+        for (unsigned i = 0; i < 3; ++i)
+            if (selected_down[i] != CFI_SIGNATURE[i] || selected_up[i] != CFI_SIGNATURE[i])
+                return true;
+    return false;
+}
+
 const char* parallel_rom_probe_message(ParallelRomProbeStatus status) {
     switch (status) {
     case ParallelRomProbeStatus::NotProbed: return "NOR has not been probed";
+    case ParallelRomProbeStatus::ContinuityFailed: return "NOR continuity check failed";
     case ParallelRomProbeStatus::NoCfiSignature: return "No valid CFI QRY signature";
     case ParallelRomProbeStatus::UnsupportedCommandSet: return "Unsupported CFI command set";
     case ParallelRomProbeStatus::UnsupportedCapacity: return "Unsupported NOR capacity";
@@ -75,6 +98,38 @@ ParallelRomId ParallelRomProgrammer::read_id() const {
     return id;
 }
 
+bool ParallelRomProgrammer::check_die_continuity() {
+    // GL064S and GL064N share JEDEC IDs; the caller also checks PRI technology.
+    probe_info_.jedec_attempted = true;
+    const auto id = probe_info_.jedec_id = read_id();
+    if (id.manufacturer != 0x01 || id.device_code_1 != 0x7E ||
+        !((id.device_code_2 == 0x0C && id.device_code_3 == 0x01) ||
+          (id.device_code_2 == 0x10 && id.device_code_3 <= 0x01))) {
+        probe_info_.die_continuity = NorDieContinuity::Unsupported;
+        return true;
+    }
+    // S29GL064S, 001-98286, x8 Continuity Check.
+    command(UNLOCK_AAA, CMD_STATUS_CLEAR);
+    delay_us(MODE_ENTRY_SETTLE_US);
+    command(UNLOCK_AAA, CMD_STATUS_READ);
+    delay_us(MODE_ENTRY_SETTLE_US);
+    probe_info_.status_before = bus_.read(bus_.context, 0);
+    if (probe_info_.status_before != 0x80u) {
+        probe_info_.die_continuity = NorDieContinuity::StatusFailed;
+        reset();
+        return false;
+    }
+    command(0x5554ABu, 0xFF);
+    command(0x2AAB54u, 0x00);
+    command(UNLOCK_AAA, CMD_STATUS_READ);
+    delay_us(MODE_ENTRY_SETTLE_US);
+    probe_info_.status_after = bus_.read(bus_.context, 0);
+    reset();
+    const bool passed = probe_info_.status_after == 0x81u;
+    probe_info_.die_continuity = passed ? NorDieContinuity::Passed : NorDieContinuity::PatternFailed;
+    return passed;
+}
+
 bool ParallelRomProgrammer::probe() {
     capacity_ = 0;
     region_count_ = 0;
@@ -99,17 +154,20 @@ bool ParallelRomProgrammer::probe() {
 
     for (uint32_t i = 0; i < 3; ++i)
         probe_info_.signature[i] = read8(0x10u + i);
-    if (probe_info_.signature[0] != 'Q' || probe_info_.signature[1] != 'R' ||
-        probe_info_.signature[2] != 'Y') {
-        // Diagnose command decoding separately from CFI geometry. Exactly
-        // one nondestructive autoselect sequence, then return to read-array
-        // mode; an ID alone does not authorize erase/program.
+    const bool valid_signature = probe_info_.signature[0] == 'Q' &&
+        probe_info_.signature[1] == 'R' && probe_info_.signature[2] == 'Y';
+    if (bus_.check_continuity)
+        probe_info_.continuity = bus_.check_continuity(bus_.context);
+    if (!valid_signature) {
         reset();
         probe_info_.jedec_attempted = true;
         probe_info_.jedec_id = read_id();
         probe_info_.status = ParallelRomProbeStatus::NoCfiSignature;
         return false;
     }
+    if (probe_info_.continuity.failed(true))
+        return reject(ParallelRomProbeStatus::ContinuityFailed);
+    probe_info_.header_read = true;
     const uint16_t command_set = probe_info_.command_set = read16(0x13u);
     const uint8_t size_power = probe_info_.capacity_power = read8(0x27u);
     const uint8_t count = probe_info_.region_count = read8(0x2Cu);
@@ -126,6 +184,7 @@ bool ParallelRomProgrammer::probe() {
         const uint32_t offset = 0x2Du + 4u * i;
         const uint32_t sectors = static_cast<uint32_t>(read16(offset)) + 1u;
         const uint32_t size = static_cast<uint32_t>(read16(offset + 2u)) * 256u;
+        probe_info_.region_read = true;
         probe_info_.region = static_cast<uint8_t>(i);
         probe_info_.sector_size = size;
         probe_info_.sector_count = sectors;
@@ -143,21 +202,24 @@ bool ParallelRomProgrammer::probe() {
     if (total != capacity)
         return reject(ParallelRomProbeStatus::InconsistentGeometry);
 
-    // AMD/Spansion boot-block parts can report identical small-first CFI
-    // descriptors for top and bottom boot variants (e.g. S29GL064S 03/04).
-    // Resolve this ambiguity using the primary vendor boot-location flag.
-    if (count == 2u && regions_[0].size != regions_[1].size) {
+    const bool mixed = count == 2u && regions_[0].size != regions_[1].size;
+    bool native_continuity = false;
+    if (mixed || size_power == 23u) {
         const uint16_t primary = read16(0x15u);
         if (primary && primary != 0xFFFFu &&
             read8(primary) == 'P' && read8(primary + 1u) == 'R' &&
             read8(primary + 2u) == 'I') {
-            const uint8_t boot = read8(primary + 0x0Fu);
-            if ((boot == 3u && regions_[0].size < regions_[1].size) ||
-                (boot == 2u && regions_[0].size > regions_[1].size)) {
-                const EraseRegion first = regions_[0];
-                regions_[0] = regions_[1];
-                regions_[1] = first;
+            if (mixed) {
+                const uint8_t boot = read8(primary + 0x0Fu);
+                if ((boot == 3u && regions_[0].size < regions_[1].size) ||
+                    (boot == 2u && regions_[0].size > regions_[1].size)) {
+                    const EraseRegion first = regions_[0];
+                    regions_[0] = regions_[1];
+                    regions_[1] = first;
+                }
             }
+            // PRI + 5: 65 nm MirrorBit, not legacy 110 nm GL-N.
+            native_continuity = size_power == 23u && (read8(primary + 5u) & 0xFCu) == 0x20u;
         }
     }
 
@@ -177,6 +239,14 @@ bool ParallelRomProgrammer::probe() {
     }
 
     reset();
+    if (native_continuity) {
+        if (!check_die_continuity()) {
+            probe_info_.status = ParallelRomProbeStatus::ContinuityFailed;
+            return false;
+        }
+    } else {
+        probe_info_.die_continuity = NorDieContinuity::Unsupported;
+    }
     capacity_ = capacity;
     region_count_ = count;
     probe_info_.status = ParallelRomProbeStatus::Ready;

@@ -16,6 +16,8 @@
 namespace {
 bool local_mode = true;
 bool usb_mode = true;
+bool floating_d3 = false;
+uint32_t read_address = 0;
 bool previous_ce = true, previous_oe = true, previous_we = true;
 uint64_t ce_low = 0, ce_high = 0, oe_low = 0, oe_high = 0, we_low = 0, we_high = 0;
 unsigned reads = 0, writes = 0;
@@ -43,12 +45,13 @@ void on_gpio_change() {
     }
     if (!oe && previous_oe) {
         test_require(!ce && we && now - ce_low >= 30, "read strobes out of order");
-        test_require(snes_address_from_gpio(gpio_get_all64()) == 0x20, "wrong CFI read address");
+        read_address = snes_address_from_gpio(gpio_get_all64());
+        test_require(read_address == 0x20 || read_address == 0x22 || read_address == 0x24,
+                     "wrong CFI read address");
         require_dirs(SNES_DATA_MASK, false);
         oe_low = now;
         ++reads;
-        for (unsigned pin = SNES_DATA_RAW_BASE; pin < SNES_DATA_RAW_BASE + SNES_DATA_RAW_COUNT; ++pin)
-            sdk_test::set_gpio_level(pin, true);
+
     }
     if (!we && previous_we) {
         test_require(!ce && oe && now - ce_low >= 30 &&
@@ -87,9 +90,10 @@ void on_busy_wait() {
     // access guard has elapsed. No implicit SDK execution time in this test.
     if (!gpio_get(SNES_ROM_RD_N_PIN) &&
         sdk_test::busy_wait_cycles - oe_low >= 75) {
-        const uint64_t data = snes_data_to_gpio(0x51);
+        const uint64_t data = snes_data_to_gpio(static_cast<uint8_t>("QRY"[(read_address - 0x20u) / 2u]));
         for (unsigned pin = SNES_DATA_RAW_BASE; pin < SNES_DATA_RAW_BASE + SNES_DATA_RAW_COUNT; ++pin)
-            sdk_test::set_gpio_level(pin, (data & (uint64_t{1} << pin)) != 0);
+            if (!floating_d3 || pin != SNES_D3_PIN)
+                sdk_test::set_gpio_level(pin, (data & (uint64_t{1} << pin)) != 0);
     }
 }
 }
@@ -101,6 +105,7 @@ int main() {
     sdk_test::reset_hardware();
     gpio_put_masked64(SNES_LOCAL_CONTROL_MASK,
                       static_cast<uint64_t>(SNES_CONTROL_STANDALONE) << SNES_LOCAL_CONTROL_BASE);
+    sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, true);
     sdk_test::gpio_change_hook = on_gpio_change;
     sdk_test::busy_wait_hook = on_busy_wait;
     const ParallelRomBus bus = parallel_rom_gpio_bus();
@@ -114,13 +119,24 @@ int main() {
     require_dirs(SNES_ADDR_MASK | SNES_DATA_MASK, false);
     bus.write(bus.context, 0xAA, 0x98);
     test_require(writes == 2, "read-to-write turnaround failed");
+    const auto good = bus.check_continuity(bus.context);
+    test_require(good.checked && !good.failed(true) && !good.dq_mismatch() && reads == 7,
+                 "good bus failed continuity check");
+    floating_d3 = true;
+    const auto bad = bus.check_continuity(bus.context);
+    test_require(bad.checked && bad.failed(true) && bad.dq_mismatch() == 8 && reads == 13,
+                 "open D3 was not identified");
+    require_dirs(SNES_ADDR_MASK | SNES_DATA_MASK, false);
+    for (unsigned pin = SNES_DATA_RAW_BASE; pin < SNES_DATA_RAW_BASE + SNES_DATA_RAW_COUNT; ++pin)
+        test_require(!sdk_test::gpio_pullup[pin], "continuity check left DQ pulls enabled");
     const uint64_t before = sdk_test::busy_wait_cycles;
     bus.delay_us(bus.context, 10);
     test_require(sdk_test::busy_wait_cycles - before == 1500, "mode guard incorrect");
     usb_mode = false;
     local_mode = false;
     bus.write(bus.context, 0xAA, 0x98);
-    test_require(writes == 2 && bus.read(bus.context, 0x20) == 0xFF && reads == 1,
+    test_require(writes == 2 && bus.read(bus.context, 0x20) == 0xFF && reads == 13 &&
+                 !bus.check_continuity(bus.context).checked,
                  "local bus access while console owns buses");
     std::puts("parallel_rom_gpio_tests: PASS");
 }

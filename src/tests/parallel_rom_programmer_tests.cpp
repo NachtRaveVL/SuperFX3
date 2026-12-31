@@ -13,6 +13,7 @@ struct FakeRom {
     uint64_t now = 0;
     unsigned service_count = 0;
     std::vector<uint32_t> delays;
+    ParallelRomContinuity continuity{};
 };
 
 static uint8_t fake_read(void* context, uint32_t) {
@@ -43,8 +44,13 @@ static void fake_delay(void* context, uint32_t us) {
     rom.now += us;
 }
 
-static ParallelRomProgrammer programmer(FakeRom& rom) {
-    return ParallelRomProgrammer({&rom, fake_read, fake_write, fake_time, fake_service, fake_delay});
+static ParallelRomContinuity fake_continuity(void* context) {
+    return static_cast<FakeRom*>(context)->continuity;
+}
+
+static ParallelRomProgrammer programmer(FakeRom& rom, bool continuity = false) {
+    return ParallelRomProgrammer({&rom, fake_read, fake_write, fake_time, fake_service, fake_delay,
+                                  continuity ? fake_continuity : nullptr});
 }
 
 static void probe(ParallelRomProgrammer& flash, FakeRom& rom, uint8_t size_power) {
@@ -204,6 +210,84 @@ static void test_variable_uniform_and_invalid_geometry() {
                  ParallelRomProbeStatus::InvalidRegionCount, "oversized region table accepted");
 }
 
+static ParallelRomContinuity good_continuity() {
+    ParallelRomContinuity c{};
+    c.checked = true;
+    c.idle_up = 0xFF;
+    for (unsigned i = 0; i < 3; ++i)
+        c.selected_down[i] = c.selected_up[i] = static_cast<uint8_t>("QRY"[i]);
+    return c;
+}
+
+static void test_generic_continuity() {
+    FakeRom rom;
+    auto flash = programmer(rom, true);
+    rom.continuity = good_continuity();
+    probe(flash, rom, 24); // 128 Mbit, no vendor-specific command required.
+    test_require(flash.probe_info().die_continuity == NorDieContinuity::Unsupported,
+                 "unidentified device was sent native continuity commands");
+    for (unsigned fault = 0; fault < 6; ++fault) {
+        rom.continuity = good_continuity();
+        switch (fault) {
+        case 0: rom.continuity.idle_up = 0xF7; break;
+        case 1: rom.continuity.selected_up[2] ^= 8; break;
+        case 2: rom.continuity.address_mismatch = 2; break;
+        case 3: rom.continuity.write_data_mismatch = 8; break;
+        case 4: rom.continuity.control_mismatch = 4; break;
+        case 5: rom.continuity.reset_low = true; break;
+        }
+        rom.reads = {'Q','R','Y'};
+        rom.writes.clear();
+        test_require(!flash.probe() && !flash.capacity() &&
+                     flash.probe_info().status == ParallelRomProbeStatus::ContinuityFailed,
+                     "failed generic continuity allowed programming");
+        require_writes(rom, {{0,0xF0},{0xAA,0x98},{0,0xF0}},
+                       "generic continuity failure sent additional commands");
+        test_require(!flash.erase_chip() && !flash.program_byte(0,0),
+                     "failed generic continuity retained capacity");
+    }
+}
+
+static void test_native_continuity() {
+    for (uint8_t technology : {uint8_t{0x20}, uint8_t{0x10}}) {
+        for (uint8_t manufacturer : {uint8_t{0x01}, uint8_t{0x9D}}) {
+            for (uint8_t before : {uint8_t{0x80}, uint8_t{0xFF}}) {
+                for (uint8_t after : {uint8_t{0x81}, uint8_t{0x80}}) {
+                    FakeRom rom;
+                    auto flash = programmer(rom, true);
+                    rom.continuity = good_continuity();
+                    rom.reads = {'Q','R','Y',2,0,23,2,7,0,0x20,0,126,0,0,1,
+                                 0x40,0,'P','R','I',2,technology,
+                                 manufacturer,0x7E,0x10,0x00,before,after};
+                    const bool candidate = technology == 0x20;
+                    const bool native = candidate && manufacturer == 0x01;
+                    const bool ready = !native || (before == 0x80 && after == 0x81);
+                    test_require(flash.probe() == ready && flash.capacity() == (ready ? 0x800000u : 0u),
+                                 "native continuity gating or result incorrect");
+                    std::vector<std::pair<uint32_t,uint8_t>> expected{{0,0xF0},{0xAA,0x98},{0,0xF0}};
+                    if (candidate)
+                        expected.insert(expected.end(), {{0xAAA,0xAA},{0x555,0x55},{0xAAA,0x90},{0,0xF0}});
+                    if (native) {
+                        expected.insert(expected.end(), {{0xAAA,0x71},{0xAAA,0x70}});
+                        if (before == 0x80)
+                            expected.insert(expected.end(), {{0x5554AB,0xFF},{0x2AAB54,0x00},{0xAAA,0x70}});
+                        expected.emplace_back(0,0xF0);
+                    }
+                    test_require(rom.writes == expected, "unexpected native command sequence");
+                    const auto state = flash.probe_info().die_continuity;
+                    const auto expected_state = !native ? NorDieContinuity::Unsupported :
+                        before != 0x80 ? NorDieContinuity::StatusFailed :
+                        after != 0x81 ? NorDieContinuity::PatternFailed : NorDieContinuity::Passed;
+                    test_require(state == expected_state, "incorrect native continuity diagnostic");
+                    if (!ready)
+                        test_require(!flash.erase_chip() && !flash.program_byte(0,0),
+                                     "failed native continuity permitted programming");
+                }
+            }
+        }
+    }
+}
+
 static void test_supported_capacities() {
     for (uint8_t power = 20; power <= 24; ++power) {
         FakeRom rom;
@@ -223,6 +307,8 @@ int main() {
     test_chip_erase_sequence();
     test_dq5_failure_resets_device();
     test_supported_capacities();
+    test_generic_continuity();
+    test_native_continuity();
     test_mixed_geometry();
     test_variable_uniform_and_invalid_geometry();
     std::puts("parallel_rom_programmer_tests: PASS");

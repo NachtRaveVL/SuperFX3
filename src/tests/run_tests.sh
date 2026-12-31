@@ -193,7 +193,7 @@ build_save_stop_tests() {
 
 build_parallel_rom_gpio_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        tests/parallel_rom_gpio_tests.cpp platform/rp2350/parallel_rom_gpio.cpp \
+        tests/parallel_rom_gpio_tests.cpp platform/rp2350/parallel_rom_gpio.cpp storage/parallel_rom_programmer.cpp \
         -o "$BUILD/parallel_rom_gpio_tests"
 }
 
@@ -327,6 +327,7 @@ run_stage "RUN USB ROM volume" "$BUILD/usb_rom_volume_tests"
 run_stage "CXX USB NOR fault mode" build_usb_nor_fault_tests
 run_stage "RUN USB NOR fault mode" "$BUILD/usb_nor_fault_tests"
 run_stage "RUN USB startup fault mode" "$BUILD/usb_nor_fault_tests" startup
+run_stage "RUN USB native continuity" "$BUILD/usb_nor_fault_tests" native
 run_stage "CXX USB block ordering" build_usb_block_order_tests
 run_stage "RUN USB block ordering" "$BUILD/usb_block_order_tests"
 run_stage "CXX NOR installer integration" build_snes_rom_installer_tests
