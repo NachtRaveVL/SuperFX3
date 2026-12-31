@@ -82,8 +82,8 @@ pico_board_cmake_set(PICO_PLATFORM, rp2350)
 // --- TRANSLATED CONTROL BUS ---
 
 // I_* signals are received from the console-side control translator when
-// /C_OE is enabled. The translated signals remain input-only;
-// local reset is driven on /O_RST.
+// /C_OE is enabled. All are input-only except /I_RST, which also drives
+// the local NOR reset while the control translator is disabled.
 #define SNES_I_CONTROL_BASE 33
 #define SNES_I_CONTROL_COUNT 5
 #define SNES_I_CART_N_PIN  33

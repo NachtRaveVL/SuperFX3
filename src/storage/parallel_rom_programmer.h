@@ -16,6 +16,7 @@ struct ParallelRomBus {
     void (*write)(void* context, uint32_t address, uint8_t data);
     uint64_t (*time_us)(void* context);
     void (*service)(void* context);
+    void (*delay_us)(void* context, uint32_t us) = nullptr;
 };
 
 struct ParallelRomId {
@@ -40,6 +41,8 @@ enum class ParallelRomProbeStatus : uint8_t {
 struct ParallelRomProbeInfo {
     ParallelRomProbeStatus status = ParallelRomProbeStatus::NotProbed;
     uint8_t signature[3]{};
+    ParallelRomId jedec_id{};
+    bool jedec_attempted = false;
     uint16_t command_set = 0;
     uint8_t capacity_power = 0;
     uint8_t region_count = 0;
@@ -81,6 +84,7 @@ public:
 private:
     bool wait_ready(uint32_t address, uint8_t expected, uint64_t timeout_us) const;
     void command(uint32_t address, uint8_t data) const;
+    void delay_us(uint32_t us) const;
 
     struct EraseRegion {
         uint32_t base; ///< Start of this contiguous erase region.

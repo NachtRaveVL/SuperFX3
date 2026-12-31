@@ -46,6 +46,7 @@ struct DmaState {
 
 inline std::array<bool, GPIO_COUNT> gpio_level{};
 inline void (*busy_wait_hook)() = nullptr;
+inline void (*gpio_change_hook)() = nullptr;
 inline std::array<bool, GPIO_COUNT> gpio_dir{};
 inline std::array<bool, GPIO_COUNT> gpio_pullup{};
 inline std::array<int, GPIO_COUNT> gpio_function{};
@@ -73,6 +74,8 @@ inline void reset_hardware() {
     next_dma = 0;
     busy_wait_cycles = 0;
     tight_loop_hook = nullptr;
+    busy_wait_hook = nullptr;
+    gpio_change_hook = nullptr;
 }
 
 inline void set_gpio_level(unsigned pin, bool value) {
@@ -85,6 +88,8 @@ inline void set_gpio_mask(uint64_t mask, uint64_t values) {
         if (mask & bit)
             gpio_level[pin] = (values & bit) != 0;
     }
+    if (gpio_change_hook)
+        gpio_change_hook();
 }
 
 inline uint64_t gpio_snapshot() {

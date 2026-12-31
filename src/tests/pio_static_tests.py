@@ -143,15 +143,17 @@ def test_input_strobes(programs: dict[str, list[str]]) -> None:
         "gpio_set_dir(SNES_I_WR_N_PIN, GPIO_OUT)",
         "gpio_put(SNES_I_RD_N_PIN",
         "gpio_put(SNES_I_WR_N_PIN",
-        "gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_OUT)",
-        "gpio_put(SNES_I_RESET_N_PIN",
+        "gpio_put(SNES_O_RESET_N_PIN, 0)",
     ]
     for token in forbidden:
         if token in bus:
             fail(f"translated console strobe is no longer input-only: {token}")
     required = [
         "gpio_set_dir_masked64(SNES_I_CONTROL_MASK, 0)",
-        "gpio_put(SNES_O_RESET_N_PIN, 0)",
+        "gpio_put(SNES_I_RESET_N_PIN, 0)",
+        "gpio_put(SNES_I_RESET_N_PIN, 1)",
+        "gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_OUT)",
+        "gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_IN)",
         "gpio_put(SNES_O_RESET_N_PIN, 1)",
         "gpio_pull_down(SNES_PRES_PIN)",
         "gpio_put(SNES_SD_CS_N_PIN, 1)",

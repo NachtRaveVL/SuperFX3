@@ -12,6 +12,7 @@ struct FakeRom {
     std::deque<uint8_t> reads;
     uint64_t now = 0;
     unsigned service_count = 0;
+    std::vector<uint32_t> delays;
 };
 
 static uint8_t fake_read(void* context, uint32_t) {
@@ -36,8 +37,14 @@ static void fake_service(void* context) {
     ++static_cast<FakeRom*>(context)->service_count;
 }
 
+static void fake_delay(void* context, uint32_t us) {
+    auto& rom = *static_cast<FakeRom*>(context);
+    rom.delays.push_back(us);
+    rom.now += us;
+}
+
 static ParallelRomProgrammer programmer(FakeRom& rom) {
-    return ParallelRomProgrammer({&rom, fake_read, fake_write, fake_time, fake_service});
+    return ParallelRomProgrammer({&rom, fake_read, fake_write, fake_time, fake_service, fake_delay});
 }
 
 static void probe(ParallelRomProgrammer& flash, FakeRom& rom, uint8_t size_power) {
@@ -163,14 +170,23 @@ static void test_variable_uniform_and_invalid_geometry() {
         test_require(flash.probe(), "valid variable uniform geometry rejected");
         require_sector(flash, 0xFFFFFu, 0x100000u - size, size);
     }
-    rom.reads = {0xFF,0x00,0x55};
+    rom.reads = {0xFF,0x00,0x55,0x01,0x7E,0x10,0x00};
     rom.writes.clear();
+    rom.delays.clear();
     test_require(!flash.probe() && !flash.capacity() &&
                  flash.probe_info().status == ParallelRomProbeStatus::NoCfiSignature &&
                  flash.probe_info().signature[1] == 0x00,
                  "missing signature was not captured");
-    require_writes(rom, {{0,0xF0},{0xAA,0x98},{0,0xF0}},
-                   "failed probe erased/programmed NOR");
+    require_writes(rom, {{0,0xF0},{0xAA,0x98},{0,0xF0},
+                         {0xAAA,0xAA},{0x555,0x55},{0xAAA,0x90},{0,0xF0}},
+                   "failed probe did not perform only bounded nondestructive commands");
+    const auto& id = flash.probe_info().jedec_id;
+    test_require(flash.probe_info().jedec_attempted && id.manufacturer == 0x01 &&
+                 id.device_code_1 == 0x7E && id.device_code_2 == 0x10 &&
+                 id.device_code_3 == 0x00,
+                 "failed CFI probe did not capture raw JEDEC autoselect bytes");
+    test_require(rom.delays == std::vector<uint32_t>{50,10,50,10,50},
+                 "command mode entry/reset settling guards are missing");
     ParallelRomSector sector{};
     test_require(!flash.sector_at(0,sector) && !flash.erase_sector(0) &&
                  !flash.program_byte(0,0), "stale geometry remained after failed re-probe");

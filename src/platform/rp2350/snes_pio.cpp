@@ -455,13 +455,13 @@ void snes_pio_sync_rom_ownership() {
     // The routed read path snapshots this state in the CPU service handler.
 }
 
-void snes_pio_pause() {
+static void snes_pio_isolate(uint8_t control_word, bool keep_reset) {
     if (!g_pio_started.load(std::memory_order_acquire))
         return;
 
     critical_section_enter_blocking(&g_pio_gate);
     g_pio_paused.store(true, std::memory_order_release);
-    snes_disable_transaction_sms(true);
+    snes_disable_transaction_sms(keep_reset);
     snes_abort_dma();
 
     pio_sm_clear_fifos(pio0, g_control_sm);
@@ -473,18 +473,19 @@ void snes_pio_pause() {
     gpio_set_dir_masked64(SNES_DATA_MASK, 0);
     for (uint pin = SNES_DATA_RAW_BASE; pin < SNES_DATA_RAW_BASE + SNES_DATA_RAW_COUNT; ++pin)
         gpio_set_function(pin, GPIO_FUNC_SIO);
-    snes_local_control_sio(SNES_CONTROL_BUS_ISOLATED);
+    snes_local_control_sio(control_word);
     critical_section_exit(&g_pio_gate);
 }
 
-void snes_pio_stop() {
-    if (!g_pio_started.load(std::memory_order_acquire))
-        return;
+void snes_pio_pause() {
+    // Console-side ROM access retains translated reset and bus observations.
+    snes_pio_isolate(SNES_CONTROL_BUS_ISOLATED, true);
+}
 
-    snes_pio_pause();
-    critical_section_enter_blocking(&g_pio_gate);
-    pio_sm_set_enabled(pio1, g_reset_sm, false);
-    critical_section_exit(&g_pio_gate);
+void snes_pio_stop() {
+    // Standalone entry must never enable /C_OE, including when PIO has
+    // just been initialized and the local NOR reset pin is already driven.
+    snes_pio_isolate(SNES_CONTROL_STANDALONE, false);
 }
 
 static bool snes_init_sms() {

@@ -13,6 +13,8 @@ inline void gpio_disable_pulls(uint pin) {
 }
 inline void gpio_set_dir(uint pin, bool dir) {
     sdk_test::gpio_dir.at(pin) = dir;
+    if (sdk_test::gpio_change_hook)
+        sdk_test::gpio_change_hook();
 }
 inline void gpio_set_dir_masked64(uint64_t mask, uint64_t values) {
     for (uint pin = 0; pin < sdk_test::GPIO_COUNT; ++pin) {
@@ -20,12 +22,16 @@ inline void gpio_set_dir_masked64(uint64_t mask, uint64_t values) {
         if (mask & bit)
             sdk_test::gpio_dir[pin] = (values & bit) != 0;
     }
+    if (sdk_test::gpio_change_hook)
+        sdk_test::gpio_change_hook();
 }
 inline void gpio_put(uint pin, bool value) {
     sdk_test::gpio_level.at(pin) = value;
     ++sdk_test::gpio_put_count.at(pin);
     if (!value)
         ++sdk_test::gpio_low_count.at(pin);
+    if (sdk_test::gpio_change_hook)
+        sdk_test::gpio_change_hook();
 }
 inline void gpio_put_masked64(uint64_t mask, uint64_t values) {
     for (uint pin = 0; pin < sdk_test::GPIO_COUNT; ++pin) {

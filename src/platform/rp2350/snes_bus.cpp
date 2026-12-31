@@ -61,11 +61,16 @@ static bool __not_in_flash_func(snes_console_detected)() {
     return gpio_get(SNES_PRES_PIN) == SNES_PRES_ACTIVE_LEVEL;
 }
 
-// Translated console controls remain input-only. Drive /O_RST locally
-// with /C_OE disabled.
+// /I_RST shares the NOR RESET# net. With /C_OE disabled, drive it
+// directly; /O_RST only drives the console-side open-drain buffer.
 static void snes_take_local_reset() {
     gpio_set_dir_masked64(SNES_I_CONTROL_MASK, 0);
-    gpio_put(SNES_O_RESET_N_PIN, 0);
+    gpio_put(SNES_O_RESET_N_PIN, 1);
+    // Allow the control translator outputs to reach high impedance before
+    // taking ownership of its reset output. This is not part of the pulse.
+    busy_wait_at_least_cycles(g_reset_cycles_per_us);
+    gpio_put(SNES_I_RESET_N_PIN, 0);
+    gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_OUT);
     g_nor_reset.asserted_us = time_us_64();
     // Cycle-based pulse duration avoids a millisecond sleep and timer
     // rounding on the sub-microsecond datasheet minimum.
@@ -73,7 +78,7 @@ static void snes_take_local_reset() {
 }
 
 static void snes_release_local_reset() {
-    gpio_put(SNES_O_RESET_N_PIN, 1);
+    gpio_put(SNES_I_RESET_N_PIN, 1);
 }
 
 static void snes_finish_local_reset(uint32_t guard_us) {
@@ -104,6 +109,7 @@ static void snes_release_local_reset_to_console() {
     snes_release_local_reset();
     gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_IN);
     gpio_set_dir_masked64(SNES_I_CONTROL_MASK, 0);
+    gpio_put(SNES_O_RESET_N_PIN, 1);
 }
 
 static void snes_enter_standalone() {
@@ -196,8 +202,8 @@ void snes_bus_init() {
     gpio_put(SNES_O_RESET_N_PIN, 1);
     gpio_set_dir(SNES_O_RESET_N_PIN, GPIO_OUT);
 
-    // /C_OE is disabled, so explicitly release the board's local reset output.
-    // /I_RD, /I_WR and /I_RST stay input-only.
+    // /C_OE is disabled: assert and release the NOR reset directly at
+    // /I_RST. Keep /I_RD and /I_WR input-only.
     snes_take_local_reset();
     snes_finish_local_reset(NOR_RESET_GUARD_US);
 

@@ -17,10 +17,21 @@ bool started = true;
 uint32_t bus_acquisitions = 0;
 bool valid = false;
 bool query = false;
+bool autoselect = false;
+unsigned unlock_step = 0;
 uint32_t probes = 0;
 std::vector<std::pair<uint32_t, uint8_t>> writes;
 
 uint8_t read(void*, uint32_t address) {
+    if (autoselect) {
+        switch (address) {
+        case 0x00: return 0x01;
+        case 0x02: return 0x7E;
+        case 0x1C: return 0x10;
+        case 0x1E: return 0x00;
+        default: return 0xFF;
+        }
+    }
     if (!valid || !query)
         return 0xFF;
     // S29GL064S-04: bottom eight 8 KiB sectors followed by 127 64 KiB sectors.
@@ -48,9 +59,19 @@ void write(void*, uint32_t address, uint8_t data) {
     if (address == 0xAAu && data == 0x98u) {
         ++probes;
         query = true;
-    } else {
-        test_require(address == 0 && data == 0xF0, "probe attempted destructive NOR operation");
+    } else if (address == 0 && data == 0xF0) {
         query = false;
+        autoselect = false;
+        unlock_step = 0;
+    } else if (unlock_step == 0 && address == 0xAAA && data == 0xAA) {
+        unlock_step = 1;
+    } else if (unlock_step == 1 && address == 0x555 && data == 0x55) {
+        unlock_step = 2;
+    } else if (unlock_step == 2 && address == 0xAAA && data == 0x90) {
+        autoselect = true;
+        unlock_step = 0;
+    } else {
+        test_require(false, "probe attempted destructive NOR operation");
     }
 }
 uint64_t time(void*) { return 0; }
@@ -140,7 +161,7 @@ int main(int argc, char**) {
         usb_rom_loader_set_enabled(true);
         usb_rom_loader_task();
     }
-    test_require(probes == 1 && writes.size() == 3,
+    test_require(probes == 1 && writes.size() == 7,
                  "failed CFI detection retried instead of latching USB fault mode");
     test_require(tud_msc_test_unit_ready_cb(0) && !tud_msc_is_writable_cb(0),
                  "NOR failure did not expose ready, read-only diagnostic media");
@@ -152,6 +173,7 @@ int main(int argc, char**) {
     test_require(tud_msc_read10_cb(0, 81, 0, report.data(), 1024) == 1024 &&
                  std::strstr(report.data(), "FF FF FF") &&
                  std::strstr(report.data(), "No valid CFI QRY signature") &&
+                 std::strstr(report.data(), "JEDEC autoselect (hex): 01 7E 10 00") &&
                  std::strstr(report.data(), "bus init 5000; CFI probe 7200") &&
                  std::strstr(report.data(), "asserted 6000; released 6001; ready 7001") &&
                  std::strstr(report.data(), "Reset guard 1000 us; remaining wait 1000 us") &&
@@ -161,7 +183,7 @@ int main(int argc, char**) {
         test_require(tud_msc_write10_cb(0, lba, 0, block.data(), block.size()) < 0,
                      "diagnostic filesystem accepted a write");
     test_require(tud_msc_start_stop_cb(0, 0, false, true) &&
-                 !tud_msc_test_unit_ready_cb(0) && writes.size() == 3,
+                 !tud_msc_test_unit_ready_cb(0) && writes.size() == 7,
                  "read-only eject attempted programming");
 
     present = true;

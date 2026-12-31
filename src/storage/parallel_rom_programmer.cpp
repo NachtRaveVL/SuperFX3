@@ -18,6 +18,10 @@ constexpr uint8_t CMD_ERASE_SETUP = 0x80;
 constexpr uint8_t CMD_CHIP_ERASE = 0x10;
 constexpr uint8_t CMD_SECTOR_ERASE = 0x30;
 constexpr uint8_t CMD_CFI_QUERY = 0x98;
+// Conservative command-mode settling guards, not flash access timings
+// or hardware reset delays. Used only for reset/identification commands.
+constexpr uint32_t RESET_COMMAND_SETTLE_US = 50;
+constexpr uint32_t MODE_ENTRY_SETTLE_US = 10;
 
 constexpr uint8_t DQ7 = 0x80;
 constexpr uint8_t DQ5 = 0x20;
@@ -44,16 +48,23 @@ void ParallelRomProgrammer::command(uint32_t address, uint8_t data) const {
     bus_.write(bus_.context, address, data);
 }
 
+void ParallelRomProgrammer::delay_us(uint32_t us) const {
+    if (bus_.delay_us)
+        bus_.delay_us(bus_.context, us);
+}
+
 void ParallelRomProgrammer::reset() const {
     command(0, CMD_RESET);
+    delay_us(RESET_COMMAND_SETTLE_US);
 }
 
 ParallelRomId ParallelRomProgrammer::read_id() const {
     command(UNLOCK_AAA, 0xAA);
     command(UNLOCK_555, 0x55);
     command(UNLOCK_AAA, CMD_AUTOSELECT);
+    delay_us(MODE_ENTRY_SETTLE_US);
 
-    // IS29GL128 byte-mode ID locations from the ISSI command table.
+    // AMD-compatible x8 autoselect locations (S29GL064S Table 25).
     const ParallelRomId id {
         bus_.read(bus_.context, 0x000000u),
         bus_.read(bus_.context, 0x000002u),
@@ -70,6 +81,7 @@ bool ParallelRomProgrammer::probe() {
     probe_info_ = {};
     reset();
     command(0xAAu, CMD_CFI_QUERY);
+    delay_us(MODE_ENTRY_SETTLE_US);
 
     // CFI offsets are word addresses; this board operates in x8 mode.
     const auto read8 = [this](uint32_t offset) {
@@ -88,8 +100,16 @@ bool ParallelRomProgrammer::probe() {
     for (uint32_t i = 0; i < 3; ++i)
         probe_info_.signature[i] = read8(0x10u + i);
     if (probe_info_.signature[0] != 'Q' || probe_info_.signature[1] != 'R' ||
-        probe_info_.signature[2] != 'Y')
-        return reject(ParallelRomProbeStatus::NoCfiSignature);
+        probe_info_.signature[2] != 'Y') {
+        // Diagnose command decoding separately from CFI geometry. Exactly
+        // one nondestructive autoselect sequence, then return to read-array
+        // mode; an ID alone does not authorize erase/program.
+        reset();
+        probe_info_.jedec_attempted = true;
+        probe_info_.jedec_id = read_id();
+        probe_info_.status = ParallelRomProbeStatus::NoCfiSignature;
+        return false;
+    }
     const uint16_t command_set = probe_info_.command_set = read16(0x13u);
     const uint8_t size_power = probe_info_.capacity_power = read8(0x27u);
     const uint8_t count = probe_info_.region_count = read8(0x2Cu);

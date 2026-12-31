@@ -66,6 +66,14 @@ void format_probe_fault(const ParallelRomProbeInfo& info, uint64_t probe_us) {
     report.hex(info.signature[0], 2); report.append(" ");
     report.hex(info.signature[1], 2); report.append(" ");
     report.hex(info.signature[2], 2); report.append(" (expected 51 52 59)\r\n");
+    if (info.jedec_attempted) {
+        const ParallelRomId& id = info.jedec_id;
+        report.append("JEDEC autoselect (hex): ");
+        report.hex(id.manufacturer, 2); report.append(" ");
+        report.hex(id.device_code_1, 2); report.append(" ");
+        report.hex(id.device_code_2, 2); report.append(" ");
+        report.hex(id.device_code_3, 2); report.append("\r\n");
+    }
     report.append("CFI header (hex): command set "); report.hex(info.command_set, 4);
     report.append("; size exponent "); report.hex(info.capacity_power, 2);
     report.append("; regions "); report.hex(info.region_count, 2);
@@ -81,7 +89,6 @@ void format_probe_fault(const ParallelRomProbeInfo& info, uint64_t probe_us) {
     report.append("\r\nReset guard "); report.decimal(timing.guard_us);
     report.append(" us; remaining wait "); report.decimal(timing.wait_us); report.append(" us");
     report.append("\r\nUnread fields are zero. No erase/program attempted.\r\n"
-           "Check flash power, reset, byte mode and bus connections.\r\n"
            "Reset or power-cycle the cartridge to retry the probe.\r\n");
     report.finish();
 }

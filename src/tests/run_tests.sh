@@ -191,6 +191,12 @@ build_save_stop_tests() {
         tests/stubs/isolated_hardware.cpp -o "$BUILD/save_stop_tests"
 }
 
+build_parallel_rom_gpio_tests() {
+    "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
+        tests/parallel_rom_gpio_tests.cpp platform/rp2350/parallel_rom_gpio.cpp \
+        -o "$BUILD/parallel_rom_gpio_tests"
+}
+
 build_parallel_rom_programmer_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${CORE_INCLUDES[@]}" \
         tests/parallel_rom_programmer_tests.cpp storage/parallel_rom_programmer.cpp \
@@ -310,6 +316,8 @@ run_stage "CXX QSPI save integration" build_qspi_save_integration_tests
 run_stage "RUN QSPI save integration" "$BUILD/qspi_save_integration_tests"
 run_stage "CXX SAVE_AND_STOP integration" build_save_stop_tests
 run_stage "RUN SAVE_AND_STOP integration" "$BUILD/save_stop_tests"
+run_stage "CXX parallel NOR GPIO timing" build_parallel_rom_gpio_tests
+run_stage "RUN parallel NOR GPIO timing" "$BUILD/parallel_rom_gpio_tests"
 run_stage "CXX parallel_rom_programmer" build_parallel_rom_programmer_tests
 run_stage "RUN parallel_rom_programmer" "$BUILD/parallel_rom_programmer_tests"
 run_stage "CXX SNES ROM layout" build_snes_rom_layout_tests

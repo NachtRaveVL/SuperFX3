@@ -96,7 +96,7 @@ Signal | RP2350B GPIO | Description
 `/O_IRQ`, `/O_RST` | GPIO38-GPIO39 | Cartridge outputs through the open-drain buffer path
 `I_D0-I_D7` | GPIO40-GPIO47 | Routed data bus; physical order is explicitly packed/unpacked
 
-`/I_RD` and `/I_WR` are input-only observations of console cycles. GPIO1 `/RD` and GPIO2 `/WR` are the outputs that actually strobe the ROM. When `/C_OE` is disabled, `/I_RST` remains input-only and `/O_RST` drives local reset. `/O_IRQ` handles cartridge IRQ output.
+`/I_RD` and `/I_WR` are input-only observations of console cycles. GPIO1 `/RD` and GPIO2 `/WR` are the outputs that actually strobe the ROM. With `/C_OE` disabled, `/I_RST` drives the local NOR reset directly; with the translator enabled, it is an input. `/O_RST` drives the console-side open-drain buffer. `/O_IRQ` handles cartridge IRQ output.
 
 Presence selects the operating mode: GPIO32 high indicates a powered console. Without a console, USB programming mode stops every SNES PIO watcher, disables `/A_OE`, `/C_OE`, and `/D_OE`, uses the board's local reset output, and mounts the TinyUSB mass-storage ROM loader.
 
