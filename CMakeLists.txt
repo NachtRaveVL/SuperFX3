@@ -202,9 +202,13 @@ add_custom_command(
     COMMENT "Checking SuperFX3 firmware size"
     VERBATIM
 )
+set(SUPERFX3_DIAG_NOR_MBIT 128 CACHE STRING "Diagnostic parallel NOR capacity (Mbit)")
+set(SUPERFX3_DIAG_QSPI_MBIT 32 CACHE STRING "Diagnostic QSPI capacity (Mbit)")
 add_custom_target(fx3_testrom
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/testrom/build.py
             --build-dir ${CMAKE_BINARY_DIR}/testrom
+            --chip-size-mbit ${SUPERFX3_DIAG_NOR_MBIT}
+            --qspi-size-mbit ${SUPERFX3_DIAG_QSPI_MBIT}
     WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
     COMMENT "Building FX3 diagnostic ROM"
     VERBATIM

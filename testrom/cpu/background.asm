@@ -100,14 +100,16 @@ BackgroundSetForResult:
     beq BackgroundSetPass
     cmp #TEST_RESULT_TIMEOUT
     beq BackgroundSetTimeout
+    cmp #TEST_RESULT_SKIPPED
+    beq BackgroundSetTimeout
+    cmp #TEST_RESULT_REBOOT_REQUIRED
+    beq BackgroundSetTimeout
     bra BackgroundSetFail
 
 BackgroundSetForSummary:
     lda fail_count
     bne BackgroundSetFail
-    lda timeout_total
-    bne BackgroundSetTimeout
-    bra BackgroundSetPass
+    bra BackgroundSetTimeout  ; Stage 2 cold-save verification is still required.
 
 .segment "RODATA"
 .include "background.inc"

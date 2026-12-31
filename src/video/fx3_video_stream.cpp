@@ -87,7 +87,10 @@ void play(uint16_t asset) {
         return;
     }
     g_error.store(0, std::memory_order_release);
-    if (!g_ram || !g_source.open || !g_source.read) { fail(Fx3VideoError::Unavailable); return; }
+    if (!g_ram || !g_source.open || !g_source.read ||
+        (g_source.mount && !g_source.mount(g_source.context))) {
+        fail(Fx3VideoError::Unavailable); return;
+    }
     if (!g_acquire || !g_acquire()) { fail(Fx3VideoError::Busy); return; }
     g_locked.store(true, std::memory_order_release);
     g_status.store(static_cast<uint8_t>(Fx3VideoStatus::Opening), std::memory_order_release);

@@ -9,6 +9,7 @@
 #include "sd_audio_source.h"
 
 namespace {
+bool mount(void*) { return sd_video_mount(); }
 bool open(void*, uint16_t asset_id) {
     static constexpr char HEX[] = "0123456789ABCDEF";
     char path[] = "/video/0000.fmv";
@@ -21,5 +22,5 @@ void close(void*) { sd_video_close(); }
 }
 
 Fx3AudioSource fx3_video_sd_source() {
-    return {nullptr, open, read, close};
+    return {nullptr, open, read, close, mount};
 }

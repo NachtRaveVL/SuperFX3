@@ -96,6 +96,7 @@ RenderMenu:
 @menu_done:
     TEXT_AT 1, 22, StrASelect
     TEXT_AT 1, 23, StrStartAll
+    TEXT_AT 1, 24, StrColdHelp
     rts
 
 RenderRunning:
@@ -132,6 +133,10 @@ RenderResult:
     beq @pass
     cmp #TEST_RESULT_TIMEOUT
     beq @timeout
+    cmp #TEST_RESULT_SKIPPED
+    beq @skipped
+    cmp #TEST_RESULT_REBOOT_REQUIRED
+    beq @reboot
     ldx #StrFail
     bra @print_result
 @pass:
@@ -139,14 +144,48 @@ RenderResult:
     bra @print_result
 @timeout:
     ldx #StrTimeout
+    bra @print_result
+@skipped:
+    ldx #StrSkipped
+    bra @print_result
+@reboot:
+    ldx #StrReboot
 @print_result:
     lda #((7 * 32 + 10) * 2)
     jsr TextSetCursor
     jsr TextPrint
 
     lda test_result
+    cmp #TEST_RESULT_SKIPPED
+    bne :+
+    jmp @footer
+:
+    cmp #TEST_RESULT_REBOOT_REQUIRED
+    bne :+
+    jmp @footer
+:
     cmp #TEST_RESULT_PASS
-    beq @footer
+    bne @details
+    ldy current_desc
+    sep #$20
+    .a8
+    lda TestRegistry+TD_VALIDATOR,y
+    cmp #VALIDATE_SAVE_RESTORE
+    beq @save_pass
+    cmp #VALIDATE_SAVE_COMMIT
+    beq @save_pass
+    rep #$20
+    .a16
+    bra @footer
+@save_pass:
+    rep #$20
+    .a16
+    TEXT_AT 1, 10, StrSaveToken
+    lda $700302
+    jsr TextPrintHex16
+    TEXT_AT 1, 12, StrTokenCheck
+    bra @footer
+@details:
     TEXT_AT 1, 10, StrExpected
     lda last_expected
     jsr TextPrintHex16
@@ -210,6 +249,7 @@ RunAllTests:
     stz pass_count
     stz fail_count
     stz timeout_total
+    stz skip_count
     lda #$FFFF
     sta first_failure
     stz ui_index
@@ -240,6 +280,8 @@ RunAllTests:
     beq @passed
     cmp #TEST_RESULT_TIMEOUT
     beq @timed_out
+    cmp #TEST_RESULT_SKIPPED
+    beq @skipped
     inc fail_count
     bra @record_failure
 @timed_out:
@@ -250,9 +292,24 @@ RunAllTests:
     bne @advance
     lda ui_index
     sta first_failure
+    lda last_expected
+    sta first_expected
+    lda last_actual
+    sta first_actual
+    lda last_address
+    sta first_address
     bra @advance
 @passed:
     inc pass_count
+    bra @advance
+@skipped:
+    lda current_flags
+    bit #TEST_FLAG_OPTIONAL
+    bne :+
+    inc fail_count
+    bra @record_failure
+:
+    inc skip_count
 @advance:
     rep #$20
     .a16
@@ -262,7 +319,9 @@ RunAllTests:
     inc ui_index
     lda ui_index
     cmp #TEST_COUNT
-    bcc @next
+    bcs :+
+    jmp @next
+:
     rts
 
 RenderSummary:
@@ -282,9 +341,15 @@ RenderSummary:
     lda timeout_total
     jsr TextPrintHex16
 
+    TEXT_AT 1, 10, StrSkipCount
+    lda skip_count
+    jsr TextPrintHex16
+
     lda first_failure
     cmp #$FFFF
-    beq @all_passed
+    bne :+
+    jmp @all_passed
+:
     TEXT_AT 1, 12, StrLastFailure
     lda first_failure
     asl
@@ -296,9 +361,22 @@ RenderSummary:
     jsr TextSetCursor
     ldx TestRegistry+TD_NAME,y
     jsr TextPrint
+    TEXT_AT 1, 16, StrExpected
+    lda first_expected
+    jsr TextPrintHex16
+    TEXT_AT 1, 17, StrActual
+    lda first_actual
+    jsr TextPrintHex16
+    TEXT_AT 1, 18, StrAddress
+    lda first_address
+    jsr TextPrintHex16
     bra @footer
 @all_passed:
     TEXT_AT 1, 12, StrAllPassed
+    TEXT_AT 1, 14, StrSaveToken
+    lda save_token
+    jsr TextPrintHex16
+    TEXT_AT 1, 16, StrColdNeeded
 @footer:
     TEXT_AT 1, 23, StrBBack
     rts

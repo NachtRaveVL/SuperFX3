@@ -117,7 +117,7 @@
   },
   {
     "id": "rom_full_range",
-    "name": "MEMORY / FX ROM 3M",
+    "name": "MEMORY / FX ROM PROBES",
     "kernel": "FxKernel_RomFullRange",
     "setup": "RAM_MAGIC",
     "validator": "ROM_FULL",
@@ -272,14 +272,150 @@
     "expected": 4813
   },
   {
+    "id": "isa_arithmetic",
+    "name": "GSU / ARITHMETIC",
+    "kernel": "FxKernel_Arithmetic",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 10,
+    "param1": 0,
+    "expected": 0
+  },
+  {
+    "id": "isa_logic",
+    "name": "GSU / LOGIC",
+    "kernel": "FxKernel_Logic",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 13,
+    "param1": 20,
+    "expected": 0
+  },
+  {
+    "id": "isa_shifts",
+    "name": "GSU / SHIFTS",
+    "kernel": "FxKernel_Shifts",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 6,
+    "param1": 46,
+    "expected": 0
+  },
+  {
+    "id": "isa_multiply",
+    "name": "GSU / MULTIPLY",
+    "kernel": "FxKernel_Multiply",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 7,
+    "param1": 58,
+    "expected": 0
+  },
+  {
+    "id": "isa_registers",
+    "name": "GSU / REGISTERS",
+    "kernel": "FxKernel_Registers",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 4,
+    "param1": 72,
+    "expected": 0
+  },
+  {
+    "id": "isa_memory",
+    "name": "GSU / MEMORY",
+    "kernel": "FxKernel_Memory",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 8,
+    "param1": 80,
+    "expected": 0
+  },
+  {
+    "id": "isa_romvariants",
+    "name": "GSU / ROMVARIANTS",
+    "kernel": "FxKernel_RomVariants",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 5,
+    "param1": 96,
+    "expected": 0
+  },
+  {
+    "id": "isa_branches",
+    "name": "GSU / BRANCHES",
+    "kernel": "FxKernel_Branches",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 21,
+    "param1": 106,
+    "expected": 0
+  },
+  {
+    "id": "isa_control",
+    "name": "GSU / CONTROL",
+    "kernel": "FxKernel_Control",
+    "setup": "VECTOR",
+    "validator": "VECTOR",
+    "flags": [],
+    "timeout": 60,
+    "param0": 8,
+    "param1": 148,
+    "expected": 0
+  },
+  {
+    "id": "av_audio",
+    "name": "SD / AUDIO STREAM",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "AUDIO",
+    "flags": [
+      "CPU_ONLY",
+      "OPTIONAL"
+    ],
+    "timeout": 180,
+    "param0": 0,
+    "param1": 0,
+    "expected": 0
+  },
+  {
+    "id": "av_video",
+    "name": "SD / VIDEO STREAM",
+    "kernel": null,
+    "setup": "NONE",
+    "validator": "VIDEO",
+    "flags": [
+      "CPU_ONLY",
+      "OPTIONAL"
+    ],
+    "timeout": 180,
+    "param0": 0,
+    "param1": 0,
+    "expected": 0
+  },
+  {
     "id": "save_and_stop",
     "name": "SAVE / COMMIT ALT3 STOP",
     "kernel": "FxKernel_SaveAndStop",
     "setup": "SAVE",
     "validator": "SAVE_COMMIT",
-    "flags": [
-      "MANUAL"
-    ],
+    "flags": [],
     "timeout": 600,
     "param0": 0,
     "param1": 0,

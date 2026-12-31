@@ -352,42 +352,17 @@ Failure leaves the GSU stopped with nonzero R15 and no new completion IRQ. Firmw
 
 # FX3 Diagnostic ROM
 
-![SuperFX3 Diagnostic ROM](testrom/testrom.png)  
-`testrom/` contains a SNES diagnostic application for exercising the FX3 implementation. The 65816 owns the menu, test setup, timeouts, validation, and display while small GSU kernels perform the operations under test.
+![SuperFX3 Diagnostic ROM](testrom/testrom.png)
 
-Build it with:
-
-```bash
-python3 testrom/build.py
-```
-
-Or through CMake:
+Build for the fitted flash capacities:
 
 ```bash
-cmake --build build --target fx3_testrom
+python3 testrom/build.py --chip-size-mbit 64 --qspi-size-mbit 32
 ```
 
-The build produces:
+The GSU-focused suite includes instruction-family checks, ROM/RAM access, graphics, FX3a commands, save commit and cold restore, and optional SD A/V stream tests. Outputs use the production flash geometry.
 
-File | Purpose
---- | ---
-`fx3_test.sfc` | Authoritative 3 MiB canonical FX3 diagnostic ROM
-`fx3_test_fxrom.bin` | Compact linked GSU kernels for development/debugging
-`fx3_test_fxrom_partition.bin` | 3 MiB FX-visible ROM derived from the canonical `.sfc`
-`fx3_test_parallel_rom.bin` | 16 MiB parallel NOR image derived from the canonical `.sfc`
-`fx3_test_manifest.json` | Hashes, sizes, QSPI offset, GSU entry points, and matched-pair ID
-
-The suite covers register access, STOP, repeated START/STOP, shared RAM, ALU behavior, FX ROM reads, ROM-to-ALU-to-RAM execution, PLOT, RPIX, CLEAR, and current FX3 C2P behavior. Graphics tests validate shared RAM before showing the result on screen.
-
-Run source/layout checks without cc65:
-
-```bash
-python3 testrom/build.py --check
-```
-
-The native `ca65`/`ld65` build has been verified, and the 65816 supervisor UI has been smoke-tested in Snes9x. Hardware FX3 validation is still pending.
-
-See `testrom/README.md` for the test ABI and programming-image details.
+Press START for factory testing; after a complete power removal, press Y to verify the saved token. See [testrom/README.md](testrom/README.md) for the procedure and build options.
 
 ---
 

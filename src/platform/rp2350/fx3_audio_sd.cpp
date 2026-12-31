@@ -17,6 +17,7 @@ extern "C" __attribute__((weak)) int32_t fx3_audio_sd_read_file(uint8_t* data, u
 extern "C" __attribute__((weak)) void fx3_audio_sd_close_file() { sd_audio_close(); }
 
 namespace {
+bool mount(void*) { return fx3_audio_sd_mount(); }
 bool open(void*, uint16_t asset_id) {
     static constexpr char HEX[] = "0123456789ABCDEF";
     char path[] = "/audio/0000.brr";
@@ -33,5 +34,5 @@ void close(void*) { fx3_audio_sd_close_file(); }
 }
 
 Fx3AudioSource fx3_audio_sd_source() {
-    return {nullptr, open, read, close};
+    return {nullptr, open, read, close, mount};
 }

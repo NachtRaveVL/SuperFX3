@@ -5,6 +5,7 @@
 .include "snes.inc"
 .include "fx3.inc"
 .include "test_abi.inc"
+.include "geometry.inc"
 .include "fx_entries.inc"
 .include "test_registry.inc"
 
@@ -14,32 +15,42 @@
 .include "background.asm"
 .include "input.asm"
 .include "runner.asm"
+.include "av.asm"
 .include "ui.asm"
 .include "startup.asm"
+
+.include "gsu_expected.inc"
 
 .segment "RODATA"
 
 StrTitle:        .byte "NR-RETROWORKS FX3 TEST SUITE", 0
 StrMenuHelpA:    .byte "A RUN TEST", 0
-StrMenuHelpStart:.byte "START RUN ALL", 0
+StrMenuHelpStart:.byte "START FACTORY", 0
 StrASelect:      .byte "A RUN SELECTED TEST", 0
-StrStartAll:     .byte "START RUN ALL TESTS", 0
+StrStartAll:     .byte "START FACTORY TEST", 0
 StrRunning:      .byte "RUNNING", 0
 StrResult:       .byte "RESULT", 0
 StrPass:         .byte "PASS", 0
 StrFail:         .byte "FAIL", 0
 StrTimeout:      .byte "TIMEOUT", 0
-StrExpected:     .byte "EXPECTED 0X", 0
-StrActual:       .byte "ACTUAL   0X", 0
-StrAddress:      .byte "ADDRESS  0X", 0
+StrSkipped:      .byte "SKIPPED - NO SD", 0
+StrSkipCount:    .byte "SKIP TESTS 0X", 0
+StrSaveToken:    .byte "SAVE TOKEN 0X", 0
+StrColdHelp:     .byte "Y COLD SAVE TEST", 0
+StrColdNeeded:   .byte "COLD BOOT THEN PRESS Y", 0
+StrTokenCheck:   .byte "MATCH TOKEN TO STAGE 1", 0
+StrReboot:       .byte "COLD BOOT REQUIRED", 0
+StrExpected:     .byte "EXPECT WORD 0X", 0
+StrActual:       .byte "ACTUAL WORD 0X", 0
+StrAddress:      .byte "BYTE ADDR   0X", 0
 StrARunAgain:    .byte "A RUN AGAIN", 0
 StrBBack:        .byte "B BACK", 0
-StrRunAll:       .byte "RUN ALL", 0
-StrPassCount:    .byte "PASS     0X", 0
-StrFailCount:    .byte "FAIL     0X", 0
-StrTimeoutCount: .byte "TIMEOUT  0X", 0
-StrLastFailure:  .byte "LAST FAILURE", 0
-StrAllPassed:    .byte "ALL TESTS PASSED", 0
+StrRunAll:       .byte "FACTORY TEST", 0
+StrPassCount:    .byte "PASS TESTS 0X", 0
+StrFailCount:    .byte "FAIL TESTS 0X", 0
+StrTimeoutCount: .byte "TIMEOUTS   0X", 0
+StrLastFailure:  .byte "FIRST FAILURE", 0
+StrAllPassed:    .byte "STAGE 1 PASS", 0
 
 ; Column stride is 20 tiles * 64 bytes = $0500.
 Fx3ColumnOffsets:
@@ -94,7 +105,7 @@ DiagnosticPaletteEnd:
     .byte "NR FX3 DIAGNOSTIC    "
     .byte $20               ; FX3 uses the LoROM header location.
     .byte $18               ; FX3 with persistent SRAM
-    .byte $0C               ; 3 MiB canonical ROM, rounded up to 4 MiB in the size field
+    .byte DIAG_ROM_HEADER_SIZE
     .byte $00               ; Standard header RAM size is unused
     .byte $01               ; North America
     .byte $00               ; Developer ID

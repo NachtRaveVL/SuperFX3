@@ -266,6 +266,11 @@ run_stage "QSPI/parallel storage separation" python3 tests/storage_separation_te
 run_stage "SNES ROM bus image" python3 tests/snes_rom_image_tests.py
 run_stage "USB installer preservation plan" python3 tests/usb_installer_plan_tests.py
 run_stage "FX3 diagnostic ROM sources" python3 ../testrom/build.py --check --build-dir "$BUILD/testrom-check"
+run_stage "CXX diagnostic GSU vectors" "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${CORE_INCLUDES[@]}" -I"$BUILD/testrom-check" tests/diagnostic_vectors_tests.cpp "${CORE_SOURCES[@]}" -o "$BUILD/diagnostic_vectors_tests"
+run_stage "RUN diagnostic GSU vectors" "$BUILD/diagnostic_vectors_tests"
+run_stage "CXX diagnostic A/V fixtures" "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" tests/diagnostic_av_tests.cpp audio/fx3_audio_stream.cpp video/fx3_video_stream.cpp -o "$BUILD/diagnostic_av_tests"
+run_stage "RUN diagnostic A/V fixtures" "$BUILD/diagnostic_av_tests" "$BUILD/testrom-check/sd/audio/FFFE.brr" "$BUILD/testrom-check/sd/video/FFFE.fmv"
+
 
 echo
 echo "== Portable core tests =="

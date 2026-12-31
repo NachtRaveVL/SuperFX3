@@ -22,6 +22,7 @@ Reset:
     stz menu_top
     stz current_test
     stz irq_seen
+    stz save_committed_this_boot
 
     jsr PpuInit
     jsr InputInit
@@ -59,6 +60,19 @@ MainLoop:
     jsr RenderMenu
 :
     lda joy_pressed
+    bit #JOY_Y
+    beq :+
+    lda #TEST_COLD_RESTORE_INDEX
+    sta current_test
+    jsr RenderRunning
+    jsr WaitFrame
+    jsr PpuUploadTextMap
+    jsr RunCurrentTest
+    jsr ResultScreen
+    jsr PpuHideVisual
+    jsr RenderMenu
+:
+    lda joy_pressed
     bit #JOY_START
     beq :+
     jsr RunAllTests
@@ -66,7 +80,7 @@ MainLoop:
     jsr PpuHideVisual
     jsr RenderMenu
 :
-    bra MainLoop
+    jmp MainLoop
 
 NmiHandler:
     php

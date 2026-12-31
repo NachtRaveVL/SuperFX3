@@ -1,140 +1,45 @@
 # FX3 Diagnostic ROM
 
-This is the hardware-facing test application for the SuperFX3 cartridge.
+GSU/FX3a hardware qualification. The SNES supervisor checks results independently of the GSU; visual output is not the pass/fail oracle.
 
-The SNES 65816 is the supervisor. It owns the menu, controller input, PPU setup, timeouts, validation, and result display. The GSU is treated as the device under test. A broken GSU should not be able to take the diagnostic UI down with it.
+## Build
 
-CPU and GSU sources are assembled separately with native cc65 tools, then combined into one canonical FX3 `.sfc`, using the same software format and packing tools as real FX3 games.
+Requires cc65 (`ca65`, `ld65`) on PATH or via `CC65_HOME`. Specify fitted capacities in Mbit:
 
-## Outputs
-
-A normal build creates:
-
-```text
-fx3_test.sfc
-fx3_test_fxrom.bin
-fx3_test_fxrom_partition.bin
-fx3_test_parallel_rom.bin
-fx3_test_manifest.json
+```sh
+python3 testrom/build.py --chip-size-mbit 64 --qspi-size-mbit 32
 ```
 
-`fx3_test.sfc` is the authoritative 3 MiB canonical FX3 ROM, with ROM type `$18` because the suite includes cold-boot save/restore tests. Its header declares 128 KiB of expansion SRAM and the next power-of-two ROM capacity, 4 MiB (`$0C`). Copy this file to `SUPERFX3` and safely eject to program both flashes through the normal FX3 installer.
+The production geometry calculation selects a compatible canonical ROM (64 KiB–3 MiB), QSPI offset and ROM probes. FX3 mapping requires at least 64 Mbit NOR. QSPI devices from 4–256 Mbit are supported, subject to the 16 MiB XIP limit and firmware reservation. Defaults are 128 Mbit NOR and 32 Mbit QSPI.
 
-`fx3_test_fxrom.bin` is the compact 32 KiB linked GSU payload for symbol generation, disassembly, and bench work. It is an intermediate artifact, not the game-side QSPI image.
+CMake: set `SUPERFX3_DIAG_NOR_MBIT` and `SUPERFX3_DIAG_QSPI_MBIT`, then build `fx3_testrom`.
 
-`fx3_test_fxrom_partition.bin` is the 3 MiB FX-visible ROM derived from `fx3_test.sfc` by the normal FX3 packer. For this 3 MiB source it equals the canonical ROM and belongs at QSPI offset `0x100000`. The canonical ROM contains the supervisor at offset zero, GSU kernels at `0x008000` (GSU bank `$01`), and far-ROM probes at `0x1FFFFF`, `0x200000`, and `0x2FFFFF`.
+Outputs in `build/testrom/`:
 
-`fx3_test_parallel_rom.bin` is the 16 MiB direct-bus image generated from the same `.sfc` using `--map fx3`, with both A23 halves populated.
+- `fx3_test.sfc`: canonical ROM for USB installation.
+- `fx3_test_fxrom.bin`: linked GSU kernel bank.
+- `fx3_test_fxrom_partition.bin`: fitted QSPI ROM prefix, with unused tail left erased when packing.
+- `fx3_test_parallel_rom.bin`: fitted NOR bus image.
+- `fx3_test_manifest.json`: geometry, hashes and entry points.
+- `sd/audio/FFFE.brr`, `sd/video/FFFE.fmv`: optional diagnostic fixtures.
 
-`fx3_test_manifest.json` records artifact hashes/sizes, the QSPI layout, GSU entry points and canonical offsets, and a pair ID derived from the canonical `.sfc`.
+Add `--firmware-bin build/superfx3.bin` to produce a combined QSPI image at the selected geometry. Use only matching images.
 
-The build links GSU kernels first and generates `fx_entries.inc` from their symbols. The supervisor consumes those entry points before both linked components are combined into the canonical ROM. Both programming images are derived from that ROM. An interrupted two-device installation requires re-uploading it.
+## Manufacturing test
 
-## Toolchain
+1. Load the canonical ROM on a dedicated test cartridge. This test writes the save journal.
+2. Optional: copy the generated `sd/` contents onto a supported FAT16/FAT32 volume. A mounted volume must contain both fixtures.
+3. Press START. Record the stage 1 result and hexadecimal save token; any required failure or timeout rejects the board. Unmountable SD media is reported as skipped.
+4. Disconnect USB and console power completely. Cold boot the cartridge and press Y. Require PASS and the matching save token. A console reset alone is not a cold boot.
+5. A selects individual tests; B returns to the menu.
 
-Install cc65 so `ca65` and `ld65` are on `PATH`. `CC65_HOME` is also supported.
+The suite covers GSU opcode families and representative ALT variants, branch conditions, operands, registers, ROM buffering, RAM, cache/control flow, PLOT/RPIX, FX3 commands including exact ALT1+MERGE, and ALT3+STOP durable save. A/V checks validate the SD-to-HDMA and decoded-video page interfaces; they do not test SPC or PPU output.
 
-Then build from the repository root:
+## Validation
 
-```bash
-python3 testrom/build.py
-```
-
-The same build is available through CMake:
-
-```bash
-cmake --build build --target fx3_testrom
-```
-
-A source-only check does not require cc65:
-
-```bash
+```sh
 python3 testrom/build.py --check
+bash src/tests/run_tests.sh
 ```
 
-No DOS environment is required.
-
-## Validation Status
-
-The source generators, registry checks, firmware ABI drift checks, QSPI staging helpers, and manifest helpers are exercised by `python3 testrom/build.py --check`. That check is also part of the main host test suite.
-
-The complete host/static firmware suite covers the architectural core, stateful routed-bus simulation, single-ROM configuration, synchronization, save journal, and strict production stub link.
-
-## Programming Images
-
-The parallel image is generated by default. The existing explicit option remains accepted:
-
-```bash
-python3 testrom/build.py --pack-parallel --chip-size-mbit 128
-```
-
-To build a complete QSPI image when `superfx3.bin` already exists:
-
-```bash
-python3 testrom/build.py --firmware-bin build/superfx3.bin
-```
-
-That packs the complete staged 3 MiB diagnostic partition, including its far-ROM probes, with the same QSPI image packer as the rest of the project.
-
-## Test Architecture
-
-`tests.json` is the test registry. Each entry names a GSU kernel, setup operation, validator, timeout, and optional parameters. The menu and `RUN ALL` path use the same registry.
-
-The suite contains these test families:
-
-* FX3 presence, register mirrors, and open-bus quarters
-* GSU STOP and repeated START/STOP, with CFGR IRQs enabled and no completion IRQ observed
-* Shared RAM writes
-* A basic ALU result written back through shared RAM
-* FX ROM buffering through R14/ROMBR/GETB, including the full 3 MiB range through bank `$6F`
-* An architectural FX-ROM to ALU to delayed-RAM-store to STOP chain
-* 8bpp PLOT with byte-for-byte planar validation and legacy 4bpp PLOT/RPIX at non-default `SCBR=$08`
-* A complete 8x8 PLOT tile that exercises repeated pixel-cache handoffs
-* RPIX round trip
-* Exact `ALT1+MERGE` legacy behavior and common prefix cleanup
-* FX3 CLEAR A, B, and C with full tile-pattern checks and neighbor guards
-* FX3 C2P A, B, and C no-op checks for the current direct-to-planar firmware architecture
-* Manual `ALT3+STOP` durable-save commit and cold-boot restore checks
-
-The menu scrolls over the full registry while showing 17 test rows. `RUN ALL` skips the two manual save tests; select them individually. Run the save commit test, remove power only after it passes, cold boot, then run the restore test. Neither test expects a save-busy or completion IRQ.
-
-Visual tests also copy an actual 8bpp tile from bank `$71` into SNES VRAM. The BG1 map is blank everywhere except for one visual-result tile, so test data cannot repeat across the whole screen. TIMEOUT results keep BG1 hidden because the output buffer may still contain setup sentinels rather than a meaningful result. The screen is therefore useful to a human, but the screen is not the oracle. The 65816 checks the shared RAM bytes first.
-
-The UI uses a small HDMA backdrop effect that does not consume another BG layer. BG2 text and BG1 visual results keep their normal palette colors. Only the black backdrop participates in fixed-color addition.
-
-The normal menu and running screens use a dark blue vertical gradient. Individual result screens switch the gradient based on the result: dark green for PASS, dark red for FAIL, and dark amber for TIMEOUT. The RUN ALL summary uses green when everything passes, red when any test fails, and amber when there are timeouts but no failures.
-
-HDMA channels 5, 6, and 7 update the red, green, and blue components of `$2132` independently across the 224 visible scanlines. Channel 0 remains available for the existing VRAM DMA routines. `tools/gen_background.py` generates all four gradient themes. The background does not animate over time. Theme changes happen only when the UI state changes.
-
-## Shared Test ABI
-
-The descriptor remains 16 bytes: name and kernel pointers, timeout, two parameters, expected value, kernel bank, setup, validator, and flags. The generated registry is the single source for the menu, selected-test runner, `RUN ALL`, and manifest. GSU kernels report through reserved words in shared SRAM; CPU-only validators exercise MMIO directly.
-
-## Source Tree
-
-```text
-cpu/       65816 supervisor, UI, PPU code, input, runner, validators
-fx/        small independent GSU test kernels
-include/   SNES, FX3, and test ABI constants
-linker/    separate linker layouts for CPU and GSU intermediate objects
-tools/     registry, font, symbol, and build helpers
-generated/ generated font, registry, and linked GSU entry points
-tests.json table-driven test definitions
-```
-
-The local `fx/gsu.inc` only defines the small instruction subset the current tests need. Its pseudo-ops follow the same useful `WITH` conventions used by ARM9's `casfx` macros, while keeping this project on the normal ca65 build path. The `casfx` source is not vendored or copied into this project. More helpers can be added as the suite grows.
-
-## Reference Projects
-
-UltraStarFox and UltraStarFox2 are useful references for how real Star Fox codebases keep 65816 code, MARIO code, includes, fonts, data, and tools separated. That organizational separation is retained without carrying the ARGSFX and DOSBox build requirements into this project.
-
-* https://github.com/Sunlitspace542/ultrastarfox
-* https://github.com/Sunlitspace542/ultrastarfox2
-
-Rebecca Heineman's Burgerlib is MIT licensed and its history goes back to 65816 code on the SNES and Apple IIgs. It contains highly optimized 65816 code amongst other useful functionality.
-
-* https://github.com/Olde-Skuul/burgerlib
-
-ARM9's `casfx` is the other useful reference for readable SuperFX source on ca65. The local macro layer is intentionally much smaller, but its instruction encodings and same-register `WITH` optimizations were cross-checked against it.
-
-* https://github.com/ARM9/casfx
+The source checks verify geometry and test ABI. Host tests execute the exact generated GSU vectors and A/V fixtures. Native ROM assembly and physical cartridge execution must also be validated before factory use.

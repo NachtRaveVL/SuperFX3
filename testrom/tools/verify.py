@@ -12,6 +12,7 @@ from gen_font import GLYPHS, build_font
 from gen_palette import PALETTE_BYTES, build_palette, diagnostic_color
 from gen_plot_pattern import TILE_BYTES, build_pattern, pixel_value
 from gen_registry import load_tests, validate
+from gsu_vectors import kernels
 
 
 def parse_cpp_constant(text: str, name: str) -> int:
@@ -43,7 +44,17 @@ def main() -> int:
     tests = load_tests(testrom / "tests.json")
     validate(tests)
 
-    fx_source = (testrom / "fx/main.asm").read_text()
+    by_kernel = {t["kernel"]: t for t in tests if t["validator"] == "VECTOR"}
+    expected_offset = 0
+    for group in kernels():
+        test = by_kernel["FxKernel_" + group.name]
+        if test["param0"] != len(group.expected) or test["param1"] != expected_offset:
+            raise SystemExit(f"GSU vector registry drift: {group.name}")
+        expected_offset += 2 * len(group.expected)
+    if len(by_kernel) != len(kernels()):
+        raise SystemExit("unexpected GSU vector registry entries")
+
+    fx_source = (testrom / "fx/main.asm").read_text() + "\n" + (testrom / "generated/gsu_vectors.inc").read_text()
 
     # ca65 reserves A/X/Y as processor tokens. Using X or Y as a .repeat
     # counter looks innocent but causes the body to explode into hundreds of
@@ -67,6 +78,7 @@ def main() -> int:
         "PASS", "FAIL", "TIMEOUT", "EXPECTED", "ACTUAL", "ADDRESS", "RUNNING",
         "RUN ALL", "TESTS PASSED", "TESTS FAILED", "LAST FAILURE", "PRESS B TO RETURN",
     ]
+    strings += re.findall(r'\.byte "([^"]+)", 0', (testrom / "cpu/main.asm").read_text())
     unsupported = sorted({ch for text in strings for ch in text if ch not in GLYPHS})
     if unsupported:
         raise SystemExit(f"font is missing UI characters: {unsupported}")
@@ -227,17 +239,19 @@ def main() -> int:
     by_id = {test["id"]: test for test in tests}
     required_tests = {
         "cpu_register_window", "gsu_stop", "rom_full_range", "plot_4bpp_scbr",
-        "alt1_merge_legacy", "save_and_stop", "save_cold_restore",
+        "alt1_merge_legacy", "save_and_stop", "save_cold_restore", "av_audio", "av_video",
     }
     missing_tests = sorted(required_tests - by_id.keys())
     if missing_tests:
         raise SystemExit(f"current FX3 diagnostic coverage is missing: {', '.join(missing_tests)}")
     if by_id["gsu_stop"]["validator"] != "NO_IRQ":
         raise SystemExit("ordinary STOP must verify R15 completion without an IRQ")
-    for test_id in ("save_and_stop", "save_cold_restore"):
-        if "MANUAL" not in by_id[test_id]["flags"]:
-            raise SystemExit(f"{test_id} must remain an individually selected manual test")
+    if "MANUAL" in by_id["save_and_stop"]["flags"] or "MANUAL" not in by_id["save_cold_restore"]["flags"]:
+        raise SystemExit("factory test must commit a save, but cold verification requires a power cycle")
 
+    for test_id in ("av_audio", "av_video"):
+        if "OPTIONAL" not in by_id[test_id]["flags"]:
+            raise SystemExit(f"{test_id} must not fail an unmountable SD volume")
     require_source(r"gsu_alt1\s+gsu_merge\s+gsu_iwt", fx_source,
                    "ALT1+MERGE regression must check common prefix cleanup")
     require_source(r"FxKernel_SaveAndStop:.*?gsu_alt3\s+gsu_stop", fx_source,
@@ -251,19 +265,15 @@ def main() -> int:
     require_source(r"ValidatePlot4:.*?\$702000.*?\$702010.*?\$710000",
                    runner_source, "4bpp regression must check four planes and guard bank $71")
     require_source(r"RunAllTests:.*?TEST_FLAG_MANUAL.*?bne\s+@skip_manual", ui_source,
-                   "RUN ALL must skip manual save/restore tests")
+                   "RUN ALL must skip manual cold restore")
     require_source(r"EnsureMenuVisible:.*?cmp\s+#17", ui_source,
                    "menu must maintain a 17-row scrolling window")
 
-    packer = runpy.run_path(str(root / "src/tools/make_fx3_qspi_image.py"))
-    if int(packer["FX3_CODE_OFFSET"]) != 0x100000 or int(packer["FX3_CODE_SIZE"]) != 3 * 1024 * 1024:
-        raise SystemExit("diagnostic build requires the 3 MiB FX partition at QSPI offset 0x100000")
     build_source = (testrom / "build.py").read_text()
-    for offset in (0x1FFFFF, 0x200000, 0x2FFFFF):
-        require_source(rf"0x{offset:06X}\s*:", build_source,
-                       f"FX partition staging is missing probe 0x{offset:06X}")
-    require_source(r"pack_qspi\(firmware,\s*fx_partition,\s*combined\)", build_source,
-                   "combined QSPI image must pack the full staged FX partition")
+    require_source(r'_QSPI_PACKER\["layout"\]\(physical, nor\)', build_source,
+                   "diagnostic geometry must use the production QSPI layout")
+    require_source(r"pack_qspi\(firmware,\s*fx_partition,\s*combined,\s*geometry\)", build_source,
+                   "combined QSPI image must honor selected hardware geometry")
 
     print(f"Test ROM static checks: PASS ({len(tests)} tests, {len(requested)} GSU kernels)")
     return 0

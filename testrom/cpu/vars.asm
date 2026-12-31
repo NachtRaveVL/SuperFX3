@@ -31,3 +31,10 @@ clear_tile_addr:    .res 2
 visual_source:      .res 2
 temp_word:          .res 2
 irq_seen:           .res 2
+
+skip_count:         .res 2
+save_token:         .res 2
+save_committed_this_boot: .res 2
+first_expected:     .res 2
+first_actual:       .res 2
+first_address:      .res 2

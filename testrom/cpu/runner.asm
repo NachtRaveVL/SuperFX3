@@ -83,6 +83,7 @@ ResetGsuForTest:
     sep #$20
     .a8
     stz FX_PBR
+    stz FX_RAMBR
     lda #FX3_CFGR_TEST
     sta FX_CFGR
     lda #FX3_DEFAULT_SCBR
@@ -156,6 +157,10 @@ SetupCurrentTest:
     bne :+
     jmp @plot4
 :
+    cmp #SETUP_VECTOR
+    bne :+
+    jmp SetupVector
+:
     cmp #SETUP_SAVE
     bne @none
     jmp @save
@@ -181,6 +186,11 @@ SetupCurrentTest:
     sta $700208
     sta $70020A
     sta $70020C
+    sta $70020E
+    sta $700210
+    sta $700212
+    sta $700214
+    sta $700216
     rts
 @plot:
     rep #$20
@@ -269,6 +279,9 @@ SetupCurrentTest:
     lda $700302
     inc
     sta $700302
+    sta save_token
+    eor #$FFFF
+    sta $700306
     rts
 
 ValidateCurrentTest:
@@ -276,6 +289,18 @@ ValidateCurrentTest:
     sep #$20
     .a8
     lda TestRegistry+TD_VALIDATOR,y
+    cmp #VALIDATE_AUDIO
+    bne :+
+    jmp ValidateAudio
+:
+    cmp #VALIDATE_VIDEO
+    bne :+
+    jmp ValidateVideo
+:
+    cmp #VALIDATE_VECTOR
+    bne :+
+    jmp ValidateVector
+:
     cmp #VALIDATE_VCR
     beq @vcr
     cmp #VALIDATE_CPU_REG
@@ -406,6 +431,60 @@ ValidateCurrentTest:
     .a16
     jsr ValidateSaveRestore
     rts
+
+SetupVector:
+    sep #$20
+    .a8
+    lda #FX3_SCMR_8BPP
+    sta FX_SCMR
+    rep #$20
+    .a16
+    ldy current_desc
+    lda TestRegistry+TD_PARAM0,y
+    sta repeat_count
+    lda TestRegistry+TD_PARAM1,y
+    tay
+    ldx #$0000
+@loop:
+    lda VectorExpected,y
+    eor #$FFFF
+    sta $700400,x
+    inx
+    inx
+    iny
+    iny
+    dec repeat_count
+    bne @loop
+    rts
+
+ValidateVector:
+    rep #$20
+    .a16
+    ldy current_desc
+    lda TestRegistry+TD_PARAM0,y
+    sta repeat_count
+    lda TestRegistry+TD_PARAM1,y
+    tay
+    ldx #$0000
+@loop:
+    lda VectorExpected,y
+    sta last_expected
+    lda $700400,x
+    cmp last_expected
+    bne @fail
+    inx
+    inx
+    iny
+    iny
+    dec repeat_count
+    bne @loop
+    rts
+@fail:
+    sta last_actual
+    txa
+    clc
+    adc #TEST_VECTOR_RESULT
+    jmp RecordFailure
 
 ValidateVcr:
     stz last_actual
@@ -731,28 +810,28 @@ ValidatePlot4:
 
 ValidateRomFull:
     lda $700212
-    cmp #$005F
+    cmp #DIAG_PROBE_0_VALUE
     bne @bank5f_fail
     lda $700214
-    cmp #$0060
+    cmp #DIAG_PROBE_1_VALUE
     bne @bank60_fail
     lda $700216
-    cmp #$006F
+    cmp #DIAG_PROBE_2_VALUE
     beq @pass
     sta last_actual
-    lda #$006F
+    lda #DIAG_PROBE_2_VALUE
     sta last_expected
     lda #TEST_RAM_ROM_6F
     jmp RecordFailure
 @bank5f_fail:
     sta last_actual
-    lda #$005F
+    lda #DIAG_PROBE_0_VALUE
     sta last_expected
     lda #TEST_RAM_ROM_5F
     jmp RecordFailure
 @bank60_fail:
     sta last_actual
-    lda #$0060
+    lda #DIAG_PROBE_1_VALUE
     sta last_expected
     lda #TEST_RAM_ROM_60
     jmp RecordFailure
@@ -770,21 +849,41 @@ ValidateNoIrq:
     rts
 
 ValidateSaveCommit:
-    jsr ValidateSaveRestore
+    jsr ValidateSaveData
     lda test_result
     cmp #TEST_RESULT_PASS
     bne @done
+    lda $700302
+    cmp save_token
+    bne @token_fail
     jsr ValidateNoIrq
+    lda test_result
+    bne @done
+    lda #1
+    sta save_committed_this_boot
 @done:
     rts
+@token_fail:
+    sta last_actual
+    lda save_token
+    sta last_expected
+    lda #TEST_RAM_SAVE_NONCE
+    jmp RecordFailure
 
 ValidateSaveRestore:
+    lda save_committed_this_boot
+    beq ValidateSaveData
+    lda #TEST_RESULT_REBOOT_REQUIRED
+    sta test_result
+    rts
+
+ValidateSaveData:
     lda $700300
     cmp #TEST_SAVE_COOKIE_VALUE
     bne @cookie_fail
     lda $700304
     cmp #TEST_SAVE_GUARD_VALUE
-    beq @pass
+    beq @check_nonce
     sta last_actual
     lda #TEST_SAVE_GUARD_VALUE
     sta last_expected
@@ -795,6 +894,16 @@ ValidateSaveRestore:
     lda #TEST_SAVE_COOKIE_VALUE
     sta last_expected
     lda #TEST_RAM_SAVE_COOKIE
+    jmp RecordFailure
+@check_nonce:
+    lda $700302
+    eor #$FFFF
+    sta last_expected
+    lda $700306
+    cmp last_expected
+    beq @pass
+    sta last_actual
+    lda #TEST_RAM_SAVE_NONCE_INV
     jmp RecordFailure
 @pass:
     rts

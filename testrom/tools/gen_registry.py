@@ -5,13 +5,13 @@ import argparse
 import json
 from pathlib import Path
 
-SETUPS = {"NONE", "CPU_REG", "RAM_MAGIC", "PLOT", "CLEAR", "C2P_NOOP", "REG_WINDOW", "PLOT4", "SAVE"}
+SETUPS = {"NONE", "CPU_REG", "RAM_MAGIC", "PLOT", "CLEAR", "C2P_NOOP", "REG_WINDOW", "PLOT4", "SAVE", "VECTOR"}
 VALIDATORS = {
     "VCR", "CPU_REG", "COMPLETE", "RAM_MAGIC", "ALU", "ROM", "PLOT", "RPIX",
     "CLEAR", "C2P_NOOP", "PIPELINE", "PLOT_PATTERN", "REG_WINDOW", "MERGE_LEGACY",
-    "PLOT4", "ROM_FULL", "NO_IRQ", "SAVE_COMMIT", "SAVE_RESTORE",
+    "PLOT4", "ROM_FULL", "NO_IRQ", "SAVE_COMMIT", "SAVE_RESTORE", "VECTOR", "AUDIO", "VIDEO",
 }
-FLAGS = {"CPU_ONLY", "VISUAL", "REPEAT", "MANUAL"}
+FLAGS = {"CPU_ONLY", "VISUAL", "REPEAT", "MANUAL", "OPTIONAL"}
 
 
 def load_tests(path: Path) -> list[dict]:
@@ -63,7 +63,9 @@ def emit(tests: list[dict]) -> str:
         "TestRegistry:",
     ]
 
-    for test in tests:
+    for index, test in enumerate(tests):
+        if test["id"] == "save_cold_restore":
+            lines.insert(2, f"TEST_COLD_RESTORE_INDEX = {index}")
         ident = test["id"].upper().replace("-", "_")
         kernel = test["kernel"]
         flags = test["flags"]

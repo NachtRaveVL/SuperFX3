@@ -32,11 +32,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("labels", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--source", type=Path, required=True, help="GSU source used to discover exported kernels")
+    parser.add_argument("--source", type=Path, action="append", required=True, help="GSU source used to discover exported kernels")
     args = parser.parse_args()
 
     symbols = parse_labels(args.labels.read_text())
-    exports = re.findall(r"^\.export\s+(FxKernel_[A-Za-z0-9_]+)\s*$", args.source.read_text(), re.MULTILINE)
+    exports = re.findall(r"^\.export\s+(FxKernel_[A-Za-z0-9_]+)\s*$", "\n".join(path.read_text() for path in args.source), re.MULTILINE)
     missing = [name for name in exports if name not in symbols]
     if missing:
         raise SystemExit(f"missing FX linker symbols: {', '.join(missing)}")

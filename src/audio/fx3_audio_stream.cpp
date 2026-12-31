@@ -417,7 +417,8 @@ void play(uint16_t asset_id) {
     reset_stream();
     g_error.store(static_cast<uint8_t>(Fx3AudioError::None), std::memory_order_release);
     g_status.store(static_cast<uint8_t>(Fx3AudioStatus::Opening), std::memory_order_release);
-    if (!g_source.open || !g_source.read) {
+    if (!g_source.open || !g_source.read ||
+        (g_source.mount && !g_source.mount(g_source.context))) {
         fail(Fx3AudioError::Unavailable);
         return;
     }

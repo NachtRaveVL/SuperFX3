@@ -59,6 +59,7 @@ struct Fx3AudioSource {
     // Shared-QSPI backends must keep the complete live Core-0 path XIP-safe.
     int32_t (*read)(void* context, uint8_t* data, uint32_t size) = nullptr;
     void (*close)(void* context) = nullptr;
+    bool (*mount)(void* context) = nullptr;                             ///< Distinguishes unavailable media from missing assets.
 };
 
 namespace fx3_audio {

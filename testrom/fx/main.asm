@@ -2,6 +2,7 @@
 .setcpu "6502"
 .include "gsu.inc"
 .include "test_abi.inc"
+.include "geometry.inc"
 
 .segment "FXCODE"
 
@@ -191,23 +192,23 @@ FxKernel_Plot4bppScbr:
     gsu_stop
     gsu_nop
 
-; Exercise all three architectural landmarks in the 3 MiB FX-visible ROM window.
+; Probe the selected ROM geometry without accessing unfitted QSPI storage.
 FxKernel_RomFullRange:
-    gsu_iwt r0, $005F
+    gsu_iwt r0, DIAG_PROBE_0_BANK
     gsu_romb r0
-    gsu_iwt r14, $FFFF
+    gsu_iwt r14, DIAG_PROBE_0_ADDR
     gsu_getb r1
     gsu_sm TEST_RAM_ROM_5F, r1
 
-    gsu_iwt r0, $0060
+    gsu_iwt r0, DIAG_PROBE_1_BANK
     gsu_romb r0
-    gsu_iwt r14, $0000
+    gsu_iwt r14, DIAG_PROBE_1_ADDR
     gsu_getb r1
     gsu_sm TEST_RAM_ROM_60, r1
 
-    gsu_iwt r0, $006F
+    gsu_iwt r0, DIAG_PROBE_2_BANK
     gsu_romb r0
-    gsu_iwt r14, $FFFF
+    gsu_iwt r14, DIAG_PROBE_2_ADDR
     gsu_getb r1
     gsu_sm TEST_RAM_ROM_6F, r1
     gsu_stop
@@ -224,3 +225,7 @@ FxKernel_SaveAndStop:
 
 FxRomProbeByte:
     .byte $C7
+
+.include "gsu_vectors.inc"
+.segment "FXPROBE"
+    .byte $5F, $60, $6F
