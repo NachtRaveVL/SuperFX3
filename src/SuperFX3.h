@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include "version.h"
 #include "fx/fx_core.h"
 #include "platform/rp2350/snes_bus.h"
 #include "platform/rp2350/fx_backend.h"

@@ -37,6 +37,7 @@ struct ParallelRomBus {
     void (*service)(void* context);
     void (*delay_us)(void* context, uint32_t us) = nullptr;
     ParallelRomContinuity (*check_continuity)(void* context) = nullptr;
+    bool (*available)(void* context) = nullptr;
 };
 
 struct ParallelRomId {
@@ -109,6 +110,7 @@ public:
     bool verify(uint32_t address, const uint8_t* data, size_t size) const;
 
 private:
+    bool available() const { return !bus_.available || bus_.available(bus_.context); }
     bool wait_ready(uint32_t address, uint8_t expected, uint64_t timeout_us) const;
     void command(uint32_t address, uint8_t data) const;
     void delay_us(uint32_t us) const;

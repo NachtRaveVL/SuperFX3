@@ -20,6 +20,13 @@ void snes_bus_init();
 const char* snes_bus_start(SuperFx& fx);
 /// Services reset, ROM ownership, and core-1 requests for exclusive physical bus access.
 void snes_bus_service();
+// Observe power-mux status before USB/storage work or a bus handoff.
+void snes_bus_poll_presence();
+bool snes_bus_console_mode();
+const char* snes_bus_fault_reason();
+void snes_bus_set_console_allowed(bool allowed);
+bool snes_bus_begin_reset_save();
+void snes_bus_end_reset_save();
 /// True only while console presence is deasserted and the translated bus is isolated.
 bool snes_bus_usb_mode();
 /// Diagnostic-media access only, before PIO startup, with the console isolated.

@@ -6,6 +6,7 @@
  */
 
 #include "usb_rom_loader.h"
+#include "version.h"
 
 #include "platform/rp2350/parallel_rom_gpio.h"
 #include "platform/rp2350/fx_backend.h"
@@ -26,7 +27,7 @@ namespace {
 constexpr uint8_t SCSI_SYNCHRONIZE_CACHE_10 = 0x35;
 bool g_init_attempted = false;
 bool g_initialized = false;
-bool g_startup_fault = false;
+bool g_fatal_fault = false;
 bool g_enabled = false;
 bool g_in_msc_callback = false;
 char g_fault_readme[1024]{};
@@ -140,13 +141,15 @@ void format_probe_fault(const ParallelRomProbeInfo& info, uint64_t probe_us) {
     report.finish();
 }
 
-// A startup failure can occur before PIO/core 1 have started. This is a
-// diagnostic-media permission only, never permission to access flash.
+// Fault media never grants flash ownership.
 bool media_mode() {
-    return g_startup_fault ? snes_bus_fault_usb_mode() : snes_bus_usb_mode();
+    return g_fatal_fault ? snes_bus_fault_usb_mode() : snes_bus_usb_mode();
 }
 
-bool usb_mode(void*) { return snes_bus_usb_mode(); }
+bool usb_mode(void*) {
+    snes_bus_poll_presence();
+    return g_enabled && snes_bus_usb_mode();
+}
 void busy_irq(void*, bool asserted) { snes_busy_irq_write(nullptr, asserted); }
 void service_usb(void*) {
     if (g_initialized && g_enabled && !g_in_msc_callback)
@@ -163,7 +166,10 @@ bool sink_begin(void*, UsbRomFileType type, uint32_t) {
 #if SUPERFX3_AOT
     fx3_aot_rom_changed();
 #endif
-    return installer().begin(type);
+    if (!installer().begin(type))
+        return false;
+    snes_bus_set_console_allowed(false);
+    return true;
 }
 bool sink_write(void*, uint32_t offset, const uint8_t* data, size_t size) {
     return installer().stage(offset, data, size);
@@ -192,24 +198,32 @@ bool usb_rom_loader_init() {
     return g_initialized;
 }
 
-void usb_rom_loader_set_startup_fault(const char* stage, const char* reason) {
-    // Called before enabling the normal volume. Keep the first fatal failure
-    // latched until reset; never let presence transitions retry normal startup.
-    if (g_startup_fault)
+static void set_fatal_fault(const char* stage, const char* reason, bool startup) {
+    // Latch the first fatal fault until reset.
+    if (g_fatal_fault)
         return;
     usb_rom_loader_set_enabled(false);
-    g_startup_fault = true;
+    g_fatal_fault = true;
     FaultReport report;
-    report.append("SuperFX3 startup failure - programming disabled\r\nStage: ");
+    report.append(startup ? "SuperFX3 startup failure - programming disabled\r\nStage: " :
+                            "SuperFX3 runtime failure - programming disabled\r\nStage: ");
     report.append(stage ? stage : "Unknown");
     report.append("\r\nReason: ");
     report.append(reason ? reason : "Unknown startup error");
     report.append("\r\nRP2350 uptime: ");
     report.decimal(time_us_64()); report.append(" us");
-    report.append("\r\nNo erase/program attempted.\r\n"
-                  "Reset or power-cycle the cartridge to retry startup.\r\n");
+    report.append(startup ? "\r\nNo erase/program attempted." : "\r\nProgramming disabled.");
+    report.append("\r\nReset or power-cycle the cartridge to retry.\r\n");
     report.finish();
     volume().set_fault(g_fault_readme);
+}
+
+void usb_rom_loader_set_startup_fault(const char* stage, const char* reason) {
+    set_fatal_fault(stage, reason, true);
+}
+
+void usb_rom_loader_set_runtime_fault(const char* stage, const char* reason) {
+    set_fatal_fault(stage, reason, false);
 }
 
 void usb_rom_loader_set_enabled(bool enabled) {
@@ -218,9 +232,8 @@ void usb_rom_loader_set_enabled(bool enabled) {
         return;
     g_enabled = enabled;
     if (enabled) {
-        if (g_startup_fault) {
-            // Rebuild the virtual FAT after eject or console presence changes.
-            // Do not construct the normal installer or issue any NOR commands.
+        if (g_fatal_fault) {
+            // Restore diagnostic media without probing NOR.
             volume().reset();
         } else {
             // Exactly one bounded NOR probe per entry to standalone mode.
@@ -232,7 +245,10 @@ void usb_rom_loader_set_enabled(bool enabled) {
                 volume().set_fault(g_fault_readme);
             }
         }
-        tud_connect();
+        if (media_mode())
+            tud_connect();
+        else
+            g_enabled = false;
     } else {
         if (!volume().read_only())
             installer().abort();
@@ -249,6 +265,7 @@ void usb_rom_loader_task() {
         const SnesRomInfo installed = installer().installed_info();
         snes_pio_set_rom_map(installed.map, installed.ram_size);
         qspi_save_set_enabled(snes_rom_has_persistent_ram(installed));
+        snes_bus_set_console_allowed(true);
     }
 }
 
@@ -256,7 +273,7 @@ extern "C" void tud_msc_inquiry_cb(uint8_t, uint8_t vendor_id[8],
                                     uint8_t product_id[16], uint8_t product_rev[4]) {
     memcpy(vendor_id, "NR-RETRO", 8);
     memcpy(product_id, "SUPERFX3 LOADER ", 16);
-    memcpy(product_rev, "0101", 4);
+    memcpy(product_rev, fx3_version::MSC_REVISION, 4);
 }
 
 extern "C" bool tud_msc_test_unit_ready_cb(uint8_t lun) {

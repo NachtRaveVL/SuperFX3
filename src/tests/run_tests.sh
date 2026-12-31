@@ -259,6 +259,7 @@ echo "== Python/static tests =="
 run_stage "PIO static checks" python3 tests/pio_static_tests.py
 run_stage "Live SD SRAM audit checks" python3 tests/qspi_sd_sram_tests.py
 run_stage "Firmware SRAM accounting" python3 tests/firmware_size_tests.py
+run_stage "Firmware version metadata" python3 tests/version_tests.py
 run_stage "GSU-to-C AOT translator" python3 tests/aot_tests.py
 run_stage "QSPI image packer" python3 tests/packer_tests.py
 run_stage "QSPI/parallel storage separation" python3 tests/storage_separation_tests.py

@@ -2,7 +2,7 @@
 
 SuperFX3 FOSS firmware for RP2350B-based SNES cartridges utilizing NR-RetroWorks developed interfacing.
 
-**SuperFX3 Firmware v0.11.0**
+**SuperFX3 Firmware v1.0.0**
 
 This project implements the Super FX / GSU processor family in firmware, with SuperFX3 as the current hardware target. The RP2350B handles the SNES cartridge bus, runs the GSU core, and provides shared RAM plus FX-visible ROM storage.
 
@@ -307,11 +307,11 @@ Currently this feature has not yet been completed. It is slated for future devel
 
 ## USB drag-and-drop programming
 
-With the cartridge outside a powered SNES, copy one LoROM, HiROM, ExLoROM, ExHiROM, or FX3 `.sfc`/`.smc` to `SUPERFX3`. Raw `.rom`/`.bin` images must match NOR capacity. Safely eject and keep USB power connected until `/O_IRQ` is released.
+With the SNES off or disconnected, copy one LoROM, HiROM, ExLoROM, ExHiROM, or FX3 `.sfc`/`.smc` to `SUPERFX3`. Raw `.rom`/`.bin` images must match NOR capacity. Safely eject and keep USB power connected until `/O_IRQ` is released.
 
 Supported NOR: AMD/JEDEC x8 CFI, 8–128 Mbit, naturally aligned power-of-two erase sectors from 4–128 KiB (up to eight regions). Startup faults mount read-only `FX3FAILED` with diagnostics.
 
-Copying may erase previous ROM data. FX3 uploads update NOR and the 3 MiB QSPI ROM partition; other uploads update NOR only. Firmware and saves are preserved. Re-upload after interruption.
+Powering on the SNES disconnects USB and hands the bus back under reset. While cartridge power is maintained, an incomplete upload holds the console in reset until a successful re-upload. Copying may erase previous ROM data. FX3 uploads update NOR and the 3 MiB QSPI ROM partition; other uploads update NOR only. Firmware and saves are preserved. Re-upload after interruption.
 
 ---
 

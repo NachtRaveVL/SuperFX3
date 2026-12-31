@@ -8,7 +8,6 @@
 #include "qspi_save.h"
 
 #include "snes_bus.h"
-#include "snes_pio.h"
 #include "qspi_bus.h"
 #include "storage/fx3_save_journal.h"
 #include "hardware/flash.h"
@@ -107,7 +106,7 @@ void qspi_save_init(std::atomic<uint8_t>* ram, bool enabled) {
 void qspi_save_set_enabled(bool enabled) {
     g_enabled = enabled;
     g_last_usb = snes_bus_usb_mode();
-    g_last_reset = !g_last_usb && !gpio_get(SNES_I_RESET_N_PIN);
+    g_last_reset = snes_bus_console_mode() && !gpio_get(SNES_I_RESET_N_PIN);
     g_ok = true;
 }
 
@@ -130,24 +129,20 @@ void qspi_save_task() {
     if (!g_ram || !g_enabled)
         return;
     const bool usb = snes_bus_usb_mode();
-    const bool reset = !usb && !gpio_get(SNES_I_RESET_N_PIN);
+    const bool console = snes_bus_console_mode();
+    if (!usb && !console)
+        return;
+    const bool reset = console && !gpio_get(SNES_I_RESET_N_PIN);
     const bool requested = (!g_last_usb && usb) || (!g_last_reset && reset);
+    if (requested && reset && !snes_bus_begin_reset_save())
+        return;
     g_last_usb = usb;
     g_last_reset = reset;
     if (!requested)
         return;
-
-    // Reset is already asserted, or the console is disconnected. Extend an
-    // existing reset until commit completes; never invent a mid-game reset.
-    if (!usb) {
-        gpio_put(SNES_O_RESET_N_PIN, 0);
-        snes_pio_pause();
-    }
     qspi_save_now(nullptr);
-    if (!usb) {
-        snes_pio_resume();
-        gpio_put(SNES_O_RESET_N_PIN, 1);
-    }
+    if (reset)
+        snes_bus_end_reset_save();
 }
 
 bool qspi_save_last_ok() { return g_ok; }

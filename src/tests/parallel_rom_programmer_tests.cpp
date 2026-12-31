@@ -14,6 +14,8 @@ struct FakeRom {
     unsigned service_count = 0;
     std::vector<uint32_t> delays;
     ParallelRomContinuity continuity{};
+    bool available = true;
+    bool cancel_on_service = false;
 };
 
 static uint8_t fake_read(void* context, uint32_t) {
@@ -35,7 +37,9 @@ static uint64_t fake_time(void* context) {
 }
 
 static void fake_service(void* context) {
-    ++static_cast<FakeRom*>(context)->service_count;
+    auto& rom = *static_cast<FakeRom*>(context);
+    ++rom.service_count;
+    if (rom.cancel_on_service) rom.available = false;
 }
 
 static void fake_delay(void* context, uint32_t us) {
@@ -48,9 +52,11 @@ static ParallelRomContinuity fake_continuity(void* context) {
     return static_cast<FakeRom*>(context)->continuity;
 }
 
+static bool fake_available(void* context) { return static_cast<FakeRom*>(context)->available; }
+
 static ParallelRomProgrammer programmer(FakeRom& rom, bool continuity = false) {
     return ParallelRomProgrammer({&rom, fake_read, fake_write, fake_time, fake_service, fake_delay,
-                                  continuity ? fake_continuity : nullptr});
+                                  continuity ? fake_continuity : nullptr, fake_available});
 }
 
 static void probe(ParallelRomProgrammer& flash, FakeRom& rom, uint8_t size_power) {
@@ -107,6 +113,20 @@ static void test_chip_erase_sequence() {
         {0xAAA, 0xAA}, {0x555, 0x55}, {0xAAA, 0x80},
         {0xAAA, 0xAA}, {0x555, 0x55}, {0xAAA, 0x10},
     }, "chip erase did not use the six-cycle IS29GL command");
+}
+
+static void test_power_loss_cancels_erase() {
+    FakeRom rom;
+    auto flash = programmer(rom);
+    probe(flash, rom, 24);
+    rom.reads = {0x00, 0xFF};
+    rom.cancel_on_service = true;
+    test_require(!flash.erase_sector(0x100000) && rom.service_count == 1 &&
+                 rom.reads.size() == 1 && rom.writes.back() == std::make_pair(0u, uint8_t{0xF0}),
+                 "NOR erase polling did not abort on ownership loss");
+    rom.writes.clear();
+    test_require(!flash.program_byte(0, 0x01) && rom.writes.empty(),
+                 "cancelled NOR operation accepted another write");
 }
 
 static void test_dq5_failure_resets_device() {
@@ -306,6 +326,7 @@ int main() {
     test_sector_erase_sequence();
     test_chip_erase_sequence();
     test_dq5_failure_resets_device();
+    test_power_loss_cancels_erase();
     test_supported_capacities();
     test_generic_continuity();
     test_native_continuity();

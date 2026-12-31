@@ -12,8 +12,9 @@ static bool usb = false;
 static unsigned pauses = 0, resumes = 0;
 bool snes_bus_usb_mode() { return usb; }
 
-void snes_pio_pause() { ++pauses; }
-void snes_pio_resume() { ++resumes; }
+bool snes_bus_console_mode() { return !usb; }
+bool snes_bus_begin_reset_save() { ++pauses; return true; }
+void snes_bus_end_reset_save() { ++resumes; }
 static void check_mutation() { test_require(sdk_flash::safe, "QSPI mutation without core lockout"); }
 
 int main() {

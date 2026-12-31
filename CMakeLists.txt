@@ -17,7 +17,7 @@ else()
     message(FATAL_ERROR "Set PICO_SDK_PATH or copy pico_sdk_import.cmake into the project root.")
 endif()
 
-project(superfx3 C CXX ASM)
+project(superfx3 VERSION 1.0.0 LANGUAGES C CXX ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -115,6 +115,7 @@ target_link_libraries(superfx3 PRIVATE
     pico_multicore
     pico_flash
     pico_sync
+    pico_unique_id
     pico_stdlib
     tinyusb_device
     tinyusb_board

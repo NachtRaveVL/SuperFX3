@@ -127,10 +127,7 @@ static void __not_in_flash_func(fx_sync_publish_state)() {
 }
 
 // Queues one SNES-side state mutation for core 1 at an instruction boundary.
-// FIXME: Define a bounded failure-free policy for a full cross-core command ring.
-// The PIO write IRQ currently spins until core 1 creates space. Measure the required queue
-// depth and remove indefinite blocking if saturation is reachable; legacy GSU1/2 also retains
-// the physical-ROM circular-wait risk.
+// Full queues are reported to the bus owner; the IRQ must not wait for core 1.
 static bool __not_in_flash_func(fx_sync_queue_command)(FxSyncCommandType type, uint16_t addr = 0, uint8_t value = 0) {
     const uint32_t write = g_command_write.load(std::memory_order_relaxed);
     const uint32_t next = (write + 1) & FX_SYNC_COMMAND_MASK;
@@ -456,6 +453,10 @@ uint8_t __not_in_flash_func(fx_sync_blocked_rom_value)(uint32_t addr) {
         default:
             return 0x00;
     }
+}
+
+bool fx_sync_idle() {
+    return !g_core1_owns_fx.load(std::memory_order_acquire);
 }
 
 bool fx_sync_reset() {

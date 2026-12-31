@@ -270,7 +270,7 @@ bool ParallelRomProgrammer::sector_at(uint32_t address, ParallelRomSector& secto
 bool ParallelRomProgrammer::wait_ready(uint32_t address, uint8_t expected,
                                        uint64_t timeout_us) const {
     const uint64_t start = bus_.time_us(bus_.context);
-    while (bus_.time_us(bus_.context) - start <= timeout_us) {
+    while (available() && bus_.time_us(bus_.context) - start <= timeout_us) {
         uint8_t status = bus_.read(bus_.context, address);
         if (((status ^ expected) & DQ7) == 0)
             return true;
@@ -287,7 +287,7 @@ bool ParallelRomProgrammer::wait_ready(uint32_t address, uint8_t expected,
 }
 
 bool ParallelRomProgrammer::erase_chip(uint64_t timeout_us) const {
-    if (!capacity_)
+    if (!capacity_ || !available())
         return false;
     command(UNLOCK_AAA, 0xAA);
     command(UNLOCK_555, 0x55);
@@ -303,7 +303,7 @@ bool ParallelRomProgrammer::erase_chip(uint64_t timeout_us) const {
 
 bool ParallelRomProgrammer::erase_sector(uint32_t address, uint64_t timeout_us) const {
     ParallelRomSector sector{};
-    if (!sector_at(address, sector))
+    if (!available() || !sector_at(address, sector))
         return false;
     address = sector.base;
     command(UNLOCK_AAA, 0xAA);
@@ -320,7 +320,7 @@ bool ParallelRomProgrammer::erase_sector(uint32_t address, uint64_t timeout_us) 
 
 bool ParallelRomProgrammer::program_byte(uint32_t address, uint8_t data,
                                          uint64_t timeout_us) const {
-    if (!capacity_ || address >= capacity_)
+    if (!available() || !capacity_ || address >= capacity_)
         return false;
     if (data == 0xFF)
         return bus_.read(bus_.context, address) == 0xFF;
@@ -340,7 +340,7 @@ bool ParallelRomProgrammer::verify(uint32_t address, const uint8_t* data,
     if (!data || !capacity_ || address > capacity_ || size > capacity_ - address)
         return false;
     for (size_t index = 0; index < size; ++index) {
-        if (bus_.read(bus_.context, address + static_cast<uint32_t>(index)) != data[index])
+        if (!available() || bus_.read(bus_.context, address + static_cast<uint32_t>(index)) != data[index])
             return false;
         if (bus_.service && (index & 0xFFu) == 0)
             bus_.service(bus_.context);

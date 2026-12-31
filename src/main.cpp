@@ -52,10 +52,14 @@ enum class Core1Startup : uint8_t { Starting, Ready, Failed };
 static std::atomic<Core1Startup> g_core1_startup {Core1Startup::Starting};
 static std::atomic<bool> g_run_cores {false};
 
-// Fatal startup errors take the same read-only USB path. This is entered
-// only with the console bus isolated, before ROM uploads or guest execution.
-[[noreturn]] static void startup_failure(const char* stage, const char* reason) {
-    usb_rom_loader_set_startup_fault(stage, reason);
+// Fatal faults retain USB diagnostics with the console bus isolated.
+[[noreturn]] static void firmware_failure(const char* stage, const char* reason, bool runtime = false) {
+    g_run_cores.store(false, std::memory_order_release);
+    if (runtime) {
+        qspi_save_set_enabled(false);
+        usb_rom_loader_set_runtime_fault(stage, reason);
+    } else
+        usb_rom_loader_set_startup_fault(stage, reason);
     (void)usb_rom_loader_init();
     while (true) {
         usb_rom_loader_set_enabled(snes_bus_fault_usb_mode());
@@ -88,6 +92,8 @@ void __not_in_flash_func(core1_main)() {
             || (fx.aot_enabled() && audio_service > 16)
 #endif
         ) {
+            while (!g_run_cores.load(std::memory_order_acquire))
+                tight_loop_contents();
 #if SUPERFX3_AOT
             // Native slices batch up to 16 instructions; keep A/V service frequent.
             audio_service = 1;
@@ -103,16 +109,12 @@ void __not_in_flash_func(core1_main)() {
 
 // Initializes shared RAM, the SuperFX core, PIO bus service, and the second core.
 int main() {
-    // FX3 Technical Specifications v1.0 identifies the cartridge RP2350B as
-    // running at 150 MHz. The PIO timing audit and FX3 throughput assumptions
-    // are tied to that clock, so fail closed if the production clock setup drifts.
+    snes_bus_init();
+    if (clock_get_hz(clk_sys) != FX3_SYS_CLOCK_HZ)
+        firmware_failure("Clock", "FX3 requires clk_sys = 150 MHz");
     for (auto& byte : g_ram)
         std::atomic_init(&byte, static_cast<uint8_t>(0));
 
-    // Isolate all bus controls before checks that can enter the fault loader.
-    snes_bus_init();
-    if (clock_get_hz(clk_sys) != FX3_SYS_CLOCK_HZ)
-        startup_failure("Clock", "FX3 requires clk_sys = 150 MHz");
     const ParallelRomBus parallel = parallel_rom_gpio_bus();
     const SnesRomInfo installed = snes_rom_installed_info({parallel.context, parallel.read});
     snes_pio_set_rom_map(installed.map, installed.ram_size);
@@ -120,7 +122,7 @@ int main() {
     // FX3 reads the game's FX-visible ROM mapping from the primary QSPI flash
     // through XIP. Parallel NOR holds the canonical game's SNES-visible mapping.
     if (!fx3_qspi_rom_init(g_fx_backend_context))
-        startup_failure("QSPI layout", "FX3 firmware overlaps the reserved QSPI save partition");
+        firmware_failure("QSPI layout", "FX3 firmware overlaps the reserved QSPI save partition");
     qspi_save_init(g_ram, snes_rom_has_persistent_ram(installed));
     // The optional SD card is opened lazily by asset requests, never at boot.
     fx3_audio_init(fx3_audio_sd_source());
@@ -138,9 +140,9 @@ int main() {
     // Initialize USB disconnected, and start neither the cartridge bus nor
     // normal programming until both cores participate in SDK flash lockout.
     if (!usb_rom_loader_init())
-        startup_failure("USB", "Unable to initialize TinyUSB");
+        firmware_failure("USB", "Unable to initialize TinyUSB");
     if (!flash_safe_execute_core_init())
-        startup_failure("Core 0", "Unable to initialize flash safety");
+        firmware_failure("Core 0", "Unable to initialize flash safety");
     multicore_launch_core1(core1_main);
     const uint64_t core1_deadline = time_us_64() + 250000u;
     while (true) {
@@ -148,23 +150,25 @@ int main() {
         if (state == Core1Startup::Ready)
             break;
         if (state == Core1Startup::Failed)
-            startup_failure("Core 1", "Unable to initialize flash safety");
+            firmware_failure("Core 1", "Unable to initialize flash safety");
         if (time_us_64() >= core1_deadline)
-            startup_failure("Core 1", "Startup acknowledgement timed out");
+            firmware_failure("Core 1", "Startup acknowledgement timed out");
         tight_loop_contents();
     }
 
     if (const char* error = snes_bus_start(fx))
-        startup_failure("SNES bus", error);
+        firmware_failure("SNES bus", error);
     g_run_cores.store(true, std::memory_order_release);
     usb_rom_loader_set_enabled(snes_bus_usb_mode());
 
     while (true) { // core0 loop
-        qspi_bus_core0_service();
-        // Cancel and release storage ownership before reconnecting translators.
-        if (gpio_get(SNES_PRES_PIN) == SNES_PRES_ACTIVE_LEVEL)
+        snes_bus_poll_presence();
+        if (!snes_bus_usb_mode())
             usb_rom_loader_set_enabled(false);
         snes_bus_service();
+        if (const char* error = snes_bus_fault_reason())
+            firmware_failure("SNES bus", error, true);
+        qspi_bus_core0_service();
         qspi_save_task();
         usb_rom_loader_set_enabled(snes_bus_usb_mode());
         usb_rom_loader_task();

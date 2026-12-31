@@ -100,6 +100,7 @@ void on_busy_wait() {
 
 bool snes_bus_local_mode() { return local_mode; }
 bool snes_bus_usb_mode() { return usb_mode; }
+void snes_bus_poll_presence() {}
 
 int main() {
     sdk_test::reset_hardware();

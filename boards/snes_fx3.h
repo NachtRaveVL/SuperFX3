@@ -28,7 +28,7 @@ pico_board_cmake_set(PICO_PLATFORM, rp2350)
 
 // --- PRESENCE AND LOCAL BUS CONTROL ---
 
-// Active-high console-present detector derived from cartridge-edge 5 V.
+// TPS2116 ST: high when console supply (VIN1) is selected.
 // GPIO0 is the active-low SD chip select.
 #define SNES_SD_CS_N_PIN      0
 #define SNES_PRES_PIN        32

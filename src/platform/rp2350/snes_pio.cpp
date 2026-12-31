@@ -41,6 +41,7 @@ static_assert(NUM_PIOS >= 3, "SuperFX3 requires all three RP2350 PIO blocks.");
 static_assert(PICO_PIO_USE_GPIO_BASE == 1, "SuperFX3 requires RP2350B PIO GPIO-base support.");
 
 static std::atomic<bool> g_reset_pending {false};
+static std::atomic<bool> g_queue_fault {false};
 static std::atomic<bool> g_pio_started {false};
 static std::atomic<bool> g_pio_paused {true};
 static std::atomic<bool> g_rom_blocked {false};
@@ -227,8 +228,12 @@ static void __not_in_flash_func(snes_control_irq_handler)() {
 
     if (g_fx && !g_pio_paused.load(std::memory_order_acquire) &&
         gpio_get(SNES_I_RESET_N_PIN)) {
-        while (!snes_pio_service_reset())
-            tight_loop_contents();
+        if (!snes_pio_service_reset()) {
+            g_queue_fault.store(true, std::memory_order_release);
+            gpio_put(SNES_O_RESET_N_PIN, 0);
+            pio_interrupt_clear(pio1, 1);
+            return;
+        }
 
         const uint32_t raw_address = captured >> SNES_CAPTURE_ADDR_RAW_SHIFT;
         const uint8_t raw_data = static_cast<uint8_t>(captured >> SNES_CAPTURE_DATA_SHIFT);
@@ -246,8 +251,10 @@ static void __not_in_flash_func(snes_control_irq_handler)() {
                    snes_is_gsu_bank(bank) && fx3_video_mmio_address(address)) {
             fx3_video_host_write(addr, data);
         } else if (snes_is_gsu_register(*g_fx, address)) {
-            while (!fx_sync_cpu_write(addr, data))
-                tight_loop_contents();
+            if (!fx_sync_cpu_write(addr, data)) {
+                g_queue_fault.store(true, std::memory_order_release);
+                gpio_put(SNES_O_RESET_N_PIN, 0);
+            }
         } else if (snes_gsu_ram_offset(*g_fx, address, ram_offset)) {
             fx_sync_cpu_ram_write(ram_offset, data);
         }
@@ -312,6 +319,8 @@ static void __not_in_flash_func(snes_sd_control_irq_handler)() {
     }
     pio_interrupt_clear(pio1, 1);
 }
+
+bool snes_pio_queue_fault() { return g_queue_fault.load(std::memory_order_acquire); }
 
 bool snes_pio_sd_begin() {
     if (!g_pio_started.load(std::memory_order_acquire) ||
@@ -469,6 +478,12 @@ static void snes_pio_isolate(uint8_t control_word, bool keep_reset) {
     pio_sm_clear_fifos(pio1, g_write_trigger_sm);
     pio_sm_clear_fifos(pio1, g_write_capture_sm);
     pio_sm_clear_fifos(pio2, g_read_sm);
+    pio_interrupt_clear(pio1, 1);
+    pio_interrupt_clear(pio2, 0);
+    if (!keep_reset) {
+        pio_interrupt_clear(pio1, 2);
+        g_reset_pending.store(false, std::memory_order_release);
+    }
 
     gpio_set_dir_masked64(SNES_DATA_MASK, 0);
     for (uint pin = SNES_DATA_RAW_BASE; pin < SNES_DATA_RAW_BASE + SNES_DATA_RAW_COUNT; ++pin)
@@ -561,6 +576,7 @@ const char* snes_pio_start(SuperFx& fx) {
     g_pio_started.store(false, std::memory_order_relaxed);
     g_pio_paused.store(true, std::memory_order_relaxed);
     g_reset_pending.store(false, std::memory_order_relaxed);
+    g_queue_fault.store(false, std::memory_order_relaxed);
 
     if (pio_set_gpio_base(pio0, SNES_PIO_LOWER_BASE) < 0 ||
         pio_set_gpio_base(pio1, SNES_PIO_UPPER_BASE) < 0 ||

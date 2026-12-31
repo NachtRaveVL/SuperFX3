@@ -32,16 +32,24 @@ static uint32_t g_rom_access_cycles = 0;
 static uint32_t g_rom_address_setup_cycles = 0;
 static uint32_t g_rom_address_hold_cycles = 0;
 static bool g_started = false;
-static bool g_console_present = false;
+enum class BusMode : uint8_t { Isolated, Standalone, Console, Transition, Fault };
+static std::atomic<BusMode> g_mode {BusMode::Isolated};
+static bool g_isolated = true;
+static bool g_console_allowed = true;
+static bool g_transition_prepared = false;
+static bool g_reset_queued = false;
+static bool g_presence_sample = false;
+static uint64_t g_presence_since_us = 0;
+static const char* g_fault_reason = nullptr;
+static constexpr uint32_t PRESENCE_SETTLE_US = 5000;
+static constexpr uint32_t TRANSITION_TIMEOUT_US = 250000;
 static critical_section_t g_irq_gate;
 static bool g_core_irq = false;
 static bool g_busy_irq = false;
 
 static SnesNorResetTiming g_nor_reset{};
 static uint32_t g_reset_cycles_per_us = 1;
-// S29GL064S: tRP >= 200 ns, tRPH >= 50 us from reset assertion
-// to first CE# access, tRH >= 50 ns after reset release. Use a 1 us
-// reset pulse, and allow a larger guard only in USB standalone mode.
+// S29GL064S: 1 us local reset pulse; assertion-to-access guards.
 static constexpr uint32_t NOR_RESET_GUARD_US = 50;
 static constexpr uint32_t NOR_USB_RESET_GUARD_US = 1000;
 
@@ -65,15 +73,13 @@ static bool __not_in_flash_func(snes_console_detected)() {
 // directly; /O_RST only drives the console-side open-drain buffer.
 static void snes_take_local_reset() {
     gpio_set_dir_masked64(SNES_I_CONTROL_MASK, 0);
-    gpio_put(SNES_O_RESET_N_PIN, 1);
     // Allow the control translator outputs to reach high impedance before
     // taking ownership of its reset output. This is not part of the pulse.
     busy_wait_at_least_cycles(g_reset_cycles_per_us);
     gpio_put(SNES_I_RESET_N_PIN, 0);
     gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_OUT);
     g_nor_reset.asserted_us = time_us_64();
-    // Cycle-based pulse duration avoids a millisecond sleep and timer
-    // rounding on the sub-microsecond datasheet minimum.
+    // At least 1 us.
     busy_wait_at_least_cycles(g_reset_cycles_per_us);
 }
 
@@ -86,9 +92,7 @@ static void snes_finish_local_reset(uint32_t guard_us) {
     g_nor_reset.released_us = time_us_64();
     g_nor_reset.guard_us = guard_us;
 
-    // Account for time already spent since power-up and reset assertion.
-    // A long MCU uptime alone does not satisfy a newly asserted reset.
-    // One extra timer tick covers the 1 us timestamp quantization.
+    // Include timer quantization and elapsed assertion time.
     uint64_t deadline = g_nor_reset.asserted_us + guard_us + 1u;
     const uint64_t release_deadline = g_nor_reset.released_us + 2u;
     if (deadline < release_deadline)
@@ -106,42 +110,100 @@ static void snes_finish_local_reset(uint32_t guard_us) {
 SnesNorResetTiming snes_bus_nor_reset_timing() { return g_nor_reset; }
 
 static void snes_release_local_reset_to_console() {
-    snes_release_local_reset();
-    gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_IN);
     gpio_set_dir_masked64(SNES_I_CONTROL_MASK, 0);
-    gpio_put(SNES_O_RESET_N_PIN, 1);
 }
 
-static void snes_enter_standalone() {
-    fx3_audio_request_reset();
-    fx3_video_request_reset();
-    if (g_started)
-        snes_pio_stop();
-
-    // Disable every translator before asserting the local reset output.
-    // GPIO1/2 remain the only /RD and /WR outputs to the physical ROM.
+static void snes_bus_fail(const char* reason) {
+    snes_pio_stop();
     snes_local_control(SNES_CONTROL_STANDALONE);
-    snes_take_local_reset();
-    if (g_started) {
-        while (!fx_sync_reset())
-            tight_loop_contents();
+    gpio_set_dir_masked64(SNES_ADDR_MASK | SNES_DATA_MASK | SNES_I_CONTROL_MASK, 0);
+    gpio_put(SNES_O_RESET_N_PIN, 0);
+    g_isolated = true;
+    g_started = false;
+    g_fault_reason = reason;
+    g_mode.store(BusMode::Fault, std::memory_order_release);
+}
+
+const char* snes_bus_fault_reason() { return g_fault_reason; }
+void snes_bus_set_console_allowed(bool allowed) { g_console_allowed = allowed; }
+
+static void snes_begin_transition(bool present) {
+    gpio_put(SNES_O_RESET_N_PIN, 0);
+    g_mode.store(BusMode::Transition, std::memory_order_release);
+    g_transition_prepared = false;
+    g_reset_queued = false;
+    g_presence_sample = present;
+    g_presence_since_us = time_us_64();
+}
+
+void snes_bus_poll_presence() {
+    if (!g_started)
+        return;
+    const bool present = snes_console_detected();
+    const BusMode mode = g_mode.load(std::memory_order_acquire);
+    if ((mode == BusMode::Console && !present) ||
+        (mode == BusMode::Standalone && present)) {
+        snes_begin_transition(present);
+    } else if (mode == BusMode::Transition && present != g_presence_sample) {
+        g_presence_sample = present;
+        g_presence_since_us = time_us_64();
     }
-    snes_finish_local_reset(NOR_USB_RESET_GUARD_US);
-
-    g_bus_request.store(false, std::memory_order_release);
-    g_bus_granted.store(false, std::memory_order_release);
-    g_console_present = false;
 }
 
-static bool snes_enter_console() {
-    // /C_OE is still disabled here. Release local reset and all translated
-    // inputs before snes_pio_resume() enables /C_OE in its idle control word.
-    snes_local_control(SNES_CONTROL_STANDALONE);
-    snes_release_local_reset_to_console();
-    if (!snes_pio_try_resume())
-        return false;
-    g_console_present = true;
-    return true;
+static void snes_service_transition() {
+    if (!g_transition_prepared) {
+        // A granted legacy read owns the physical pins until it releases them.
+        if (g_bus_granted.load(std::memory_order_acquire) &&
+            g_bus_request.load(std::memory_order_acquire))
+            return;
+        g_bus_granted.store(false, std::memory_order_release);
+        snes_pio_stop();
+        gpio_set_dir_masked64(SNES_ADDR_MASK | SNES_DATA_MASK, 0);
+        g_isolated = true;
+        fx3_audio_request_reset();
+        fx3_video_request_reset();
+        g_transition_prepared = true;
+    }
+    if (!g_reset_queued)
+        g_reset_queued = fx_sync_reset();
+    const uint64_t elapsed_us = time_us_64() - g_presence_since_us;
+    if (!g_reset_queued || !fx_sync_idle()) {
+        if (elapsed_us >= TRANSITION_TIMEOUT_US)
+            snes_bus_fail("SuperFX reset acknowledgement timed out");
+        return;
+    }
+    if (elapsed_us < PRESENCE_SETTLE_US)
+        return;
+
+    if (g_presence_sample) {
+        if (!g_console_allowed)
+            return;
+        snes_local_control(SNES_CONTROL_STANDALONE);
+        snes_release_local_reset_to_console();
+        if (!snes_pio_try_resume()) {
+            snes_bus_fail("Unable to resume PIO state machines");
+            return;
+        }
+        // /O_RST holds the console and, through U10, the NOR in reset.
+        busy_wait_at_least_cycles(NOR_RESET_GUARD_US * g_reset_cycles_per_us);
+        if (!snes_console_detected()) {
+            snes_pio_stop();
+            snes_begin_transition(false);
+            return;
+        }
+        g_isolated = false;
+        g_mode.store(BusMode::Console, std::memory_order_release);
+        gpio_put(SNES_O_RESET_N_PIN, 1);
+    } else {
+        snes_local_control(SNES_CONTROL_STANDALONE);
+        snes_take_local_reset();
+        snes_finish_local_reset(NOR_USB_RESET_GUARD_US);
+        if (snes_console_detected()) {
+            snes_begin_transition(true);
+            return;
+        }
+        g_mode.store(BusMode::Standalone, std::memory_order_release);
+    }
 }
 
 // Returns true only when the translated console bus is between transactions.
@@ -161,11 +223,14 @@ void snes_bus_init() {
     g_bus_request.store(false, std::memory_order_relaxed);
     g_bus_granted.store(false, std::memory_order_relaxed);
     g_started = false;
-    g_console_present = false;
+    g_mode.store(BusMode::Isolated, std::memory_order_relaxed);
+    g_isolated = true;
+    g_console_allowed = true;
+    g_fault_reason = nullptr;
 
     gpio_init(SNES_PRES_PIN);
     gpio_set_dir(SNES_PRES_PIN, GPIO_IN);
-    gpio_pull_down(SNES_PRES_PIN);
+    gpio_disable_pulls(SNES_PRES_PIN);
     gpio_init(SNES_SD_CS_N_PIN);
     gpio_put(SNES_SD_CS_N_PIN, 1);
     gpio_set_dir(SNES_SD_CS_N_PIN, GPIO_OUT);
@@ -199,7 +264,7 @@ void snes_bus_init() {
     gpio_put(SNES_O_IRQ_N_PIN, 1);
     gpio_set_dir(SNES_O_IRQ_N_PIN, GPIO_OUT);
     gpio_init(SNES_O_RESET_N_PIN);
-    gpio_put(SNES_O_RESET_N_PIN, 1);
+    gpio_put(SNES_O_RESET_N_PIN, 0);
     gpio_set_dir(SNES_O_RESET_N_PIN, GPIO_OUT);
 
     // /C_OE is disabled: assert and release the NOR reset directly at
@@ -218,26 +283,48 @@ const char* snes_bus_start(SuperFx& fx) {
     if (const char* error = snes_pio_start(fx))
         return error;
     g_started = true;
-    if (snes_console_detected()) {
-        if (!snes_enter_console()) {
-            g_started = false;
-            return "Unable to start PIO state machines";
-        }
-    } else {
-        snes_enter_standalone();
-    }
-    return nullptr;
+    snes_begin_transition(snes_console_detected());
+    busy_wait_at_least_cycles(PRESENCE_SETTLE_US * g_reset_cycles_per_us);
+    snes_bus_service();
+    return g_fault_reason;
 }
 
 bool snes_bus_usb_mode() {
-    return g_started && !g_console_present && !snes_console_detected();
+    return g_mode.load(std::memory_order_acquire) == BusMode::Standalone &&
+           !snes_console_detected();
+}
+
+bool snes_bus_console_mode() {
+    return g_mode.load(std::memory_order_acquire) == BusMode::Console &&
+           snes_console_detected();
 }
 
 bool snes_bus_fault_usb_mode() {
     return !g_started && !snes_console_detected();
 }
 
-bool snes_bus_local_mode() { return !g_console_present; }
+bool snes_bus_local_mode() { return g_isolated; }
+
+bool snes_bus_begin_reset_save() {
+    if (!snes_bus_console_mode() || gpio_get(SNES_I_RESET_N_PIN) ||
+        g_bus_granted.load(std::memory_order_acquire) ||
+        g_bus_request.load(std::memory_order_acquire))
+        return false;
+    gpio_put(SNES_O_RESET_N_PIN, 0);
+    snes_pio_pause();
+    return true;
+}
+
+void snes_bus_end_reset_save() {
+    snes_bus_poll_presence();
+    if (!snes_bus_console_mode())
+        return;
+    if (!snes_pio_try_resume()) {
+        snes_bus_fail("Unable to resume PIO after save");
+        return;
+    }
+    gpio_put(SNES_O_RESET_N_PIN, 1);
+}
 
 void __not_in_flash_func(snes_irq_write)(void* context, bool asserted) {
     (void)context;
@@ -258,12 +345,17 @@ uint8_t snes_rom_read(void* context, uint32_t address) {
     (void)context;
 
     // FX3 executes from the QSPI GSU-visible ROM and must never steal the parallel bus.
-    if (!g_console_present || (g_fx && g_fx->config().chip == FxChip::FX3))
+    if (!snes_bus_console_mode() || (g_fx && g_fx->config().chip == FxChip::FX3))
         return 0xFF;
 
     g_bus_request.store(true, std::memory_order_release);
-    while (!g_bus_granted.load(std::memory_order_acquire))
+    while (!g_bus_granted.load(std::memory_order_acquire)) {
+        if (!snes_bus_console_mode() || !gpio_get(SNES_I_RESET_N_PIN)) {
+            g_bus_request.store(false, std::memory_order_release);
+            return 0xFF;
+        }
         tight_loop_contents();
+    }
 
     gpio_put_masked64(SNES_ADDR_MASK, snes_address_to_gpio(address));
     gpio_set_dir_masked64(SNES_ADDR_MASK, SNES_ADDR_MASK);
@@ -286,26 +378,29 @@ uint8_t snes_rom_read(void* context, uint32_t address) {
 void snes_bus_service() {
     if (!g_started)
         return;
-
-    const bool detected = snes_console_detected();
-    if (detected != g_console_present) {
-        if (detected) {
-            if (!snes_enter_console())
-                panic("Unable to resume PIO state machines");
-        } else {
-            snes_enter_standalone();
-        }
+    snes_bus_poll_presence();
+    if (snes_pio_queue_fault() && !g_bus_granted.load(std::memory_order_acquire)) {
+        snes_bus_fail("SuperFX command queue overflow");
         return;
     }
-    if (!g_console_present)
+    const BusMode mode = g_mode.load(std::memory_order_acquire);
+    if (mode == BusMode::Transition) {
+        snes_service_transition();
+        return;
+    }
+    if (mode != BusMode::Console)
         return;
 
     if (g_bus_granted.load(std::memory_order_acquire)) {
-        if (g_bus_request.load(std::memory_order_acquire) || !snes_bus_idle())
+        if (g_bus_request.load(std::memory_order_acquire) ||
+            (!snes_bus_idle() && gpio_get(SNES_I_RESET_N_PIN)))
             return;
-
         gpio_set_dir_masked64(SNES_ADDR_MASK, 0);
-        snes_pio_resume();
+        if (!snes_pio_try_resume()) {
+            g_bus_granted.store(false, std::memory_order_release);
+            snes_bus_fail("Unable to resume PIO state machines");
+            return;
+        }
         g_bus_granted.store(false, std::memory_order_release);
         return;
     }
@@ -321,8 +416,13 @@ void snes_bus_service() {
         return;
 
     snes_pio_pause();
-    if (!snes_bus_idle()) {
-        snes_pio_resume();
+    if (!snes_bus_idle() || !snes_bus_console_mode()) {
+        if (!snes_bus_console_mode()) {
+            snes_bus_poll_presence();
+            return;
+        }
+        if (!snes_pio_try_resume())
+            snes_bus_fail("Unable to resume PIO state machines");
         return;
     }
     g_bus_granted.store(true, std::memory_order_release);

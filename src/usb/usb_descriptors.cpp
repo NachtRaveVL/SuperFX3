@@ -6,6 +6,8 @@
  */
 
 #include "tusb.h"
+#include "version.h"
+#include "pico/unique_id.h"
 
 #include <string.h>
 
@@ -19,13 +21,13 @@ constexpr uint16_t CONFIG_TOTAL_LEN = TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN;
 tusb_desc_device_t const DEVICE_DESCRIPTOR = {
     sizeof(tusb_desc_device_t), TUSB_DESC_DEVICE, 0x0200,
     0x00, 0x00, 0x00, CFG_TUD_ENDPOINT0_SIZE,
-    0x2E8A, 0x000A, 0x0101,
+    0x2E8A, 0x000A, fx3_version::USB_BCD,
     0x01, 0x02, 0x03, 0x01,
 };
 
 uint8_t const CONFIG_DESCRIPTOR[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN,
-                          TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+                          0, 100),
     TUD_MSC_DESCRIPTOR(ITF_NUM_MSC, 4, EP_MSC_OUT, EP_MSC_IN, 64),
 };
 
@@ -33,7 +35,7 @@ char const* const STRINGS[] = {
     nullptr,
     "NR-RetroWorks",
     "SuperFX3 ROM Loader",
-    "SFX3-0001",
+    nullptr,
     "ROM programming drive",
 };
 
@@ -56,7 +58,10 @@ extern "C" uint16_t const* tud_descriptor_string_cb(uint8_t index, uint16_t) {
     } else {
         if (index >= sizeof(STRINGS) / sizeof(STRINGS[0]))
             return nullptr;
-        const char* value = STRINGS[index];
+        char serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
+        if (index == 3)
+            pico_get_unique_board_id_string(serial, sizeof(serial));
+        const char* value = index == 3 ? serial : STRINGS[index];
         count = static_cast<uint8_t>(strlen(value));
         if (count > 31)
             count = 31;

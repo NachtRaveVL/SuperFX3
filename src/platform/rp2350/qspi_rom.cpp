@@ -40,6 +40,7 @@ void program_sector(void* context) {
 }
 
 bool qspi_rom_program(void*, uint32_t offset, const uint8_t* data, uint32_t size) {
+    snes_bus_poll_presence();
     if (!snes_bus_usb_mode() || !data || size != FLASH_SECTOR_SIZE ||
         offset % FLASH_SECTOR_SIZE != 0 || offset > fx3_qspi::FX_CODE_SIZE - size)
         return false;
@@ -51,5 +52,6 @@ bool qspi_rom_program(void*, uint32_t offset, const uint8_t* data, uint32_t size
     RomSector sector{fx3_qspi::FX_CODE_OFFSET + offset, data, false};
     const bool ok = flash_safe_execute(program_sector, &sector, 1000) == PICO_OK && sector.ok;
     qspi_bus_release();
-    return ok;
+    snes_bus_poll_presence();
+    return ok && snes_bus_usb_mode();
 }

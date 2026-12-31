@@ -12,5 +12,6 @@ bool usb_rom_loader_init();
 /// Latches a fatal startup failure before the normal loader has been enabled.
 /// The diagnostic volume never probes or programs either flash; reset to retry.
 void usb_rom_loader_set_startup_fault(const char* stage, const char* reason);
+void usb_rom_loader_set_runtime_fault(const char* stage, const char* reason);
 void usb_rom_loader_set_enabled(bool enabled);
 void usb_rom_loader_task();

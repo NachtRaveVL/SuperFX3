@@ -17,7 +17,7 @@ constexpr char README_TEXT[] =
     "or a full-device .rom/.bin physical bus image.\r\n"
     "After copying, safely EJECT the drive to install. Keep USB power on\r\n"
     "until programming finishes and /O_IRQ is released.\r\n"
-    "Keep the cartridge out of a powered SNES while this drive is mounted.\r\n"
+    "Keep the SNES powered off during upload.\r\n"
     "FX3 updates parallel NOR and QSPI FX ROM; other maps update only NOR.\r\n"
     "An interrupted installation requires re-uploading the ROM.\r\n";
 

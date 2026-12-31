@@ -315,9 +315,15 @@ static void require_reset_ownership() {
         test_require(sdk_test::gpio_level[SNES_CONTROL_OE_N_PIN] &&
                      sdk_test::gpio_dir[SNES_CONTROL_OE_N_PIN],
                      "/I_RST drove against an enabled or undriven control translator");
-        test_require(sdk_test::gpio_level[SNES_O_RESET_N_PIN],
-                     "local reset asserted the console reset output");
+
     }
+}
+
+static void settle_presence() {
+    snes_bus_service();
+    sdk_test::busy_wait_cycles += 5000u * 150u;
+    fx_sync_core1_service();
+    snes_bus_service();
 }
 
 static void test_usb_first_reset() {
@@ -341,13 +347,13 @@ static void test_usb_first_reset() {
     test_require(sdk_test::gpio_low_count[SNES_CONTROL_OE_N_PIN] == oe_low_count,
                  "USB-first startup briefly enabled the control translator");
     test_require(sdk_test::gpio_low_count[SNES_I_RESET_N_PIN] == 2 &&
-                     sdk_test::gpio_low_count[SNES_O_RESET_N_PIN] == 0 &&
+                     !sdk_test::gpio_level[SNES_O_RESET_N_PIN] &&
                      sdk_test::gpio_dir[SNES_I_RESET_N_PIN] &&
                      sdk_test::gpio_level[SNES_I_RESET_N_PIN],
-                 "USB-first startup did not use only the local NOR reset output");
+                 "USB-first startup failed to isolate NOR and hold console reset");
 
     sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
-    snes_bus_service();
+    settle_presence();
     require_control_word(SNES_CONTROL_CONSOLE_IDLE,
                          "USB-first console reconnect failed");
     test_require(!sdk_test::gpio_dir[SNES_I_RESET_N_PIN],
@@ -368,7 +374,7 @@ static void test_console_presence_and_local_reset() {
                  "boot NOR reset did not use the short datasheet guard");
 
     sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
-    snes_bus_service();
+    settle_presence();
     const auto usb = snes_bus_nor_reset_timing();
     test_require(usb.guard_us == 1000 && usb.released_us - usb.asserted_us >= 1 &&
                      usb.ready_us - usb.asserted_us >= 1001 &&
@@ -381,7 +387,7 @@ static void test_console_presence_and_local_reset() {
     test_require(sdk_test::gpio_dir[SNES_I_RESET_N_PIN] &&
                      sdk_test::gpio_level[SNES_I_RESET_N_PIN] &&
                      sdk_test::gpio_dir[SNES_O_RESET_N_PIN] &&
-                     sdk_test::gpio_level[SNES_O_RESET_N_PIN] &&
+                     !sdk_test::gpio_level[SNES_O_RESET_N_PIN] &&
                      !sdk_test::gpio_dir[SNES_PRES_PIN] &&
                      !sdk_test::gpio_pullup[SNES_PRES_PIN] &&
                      sdk_test::gpio_dir[SNES_SD_CS_N_PIN] &&
@@ -394,9 +400,9 @@ static void test_console_presence_and_local_reset() {
 
     const uint64_t before_reconnect = sdk_test::busy_wait_cycles;
     sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
-    snes_bus_service();
-    test_require(sdk_test::busy_wait_cycles == before_reconnect,
-                 "console reconnect inserted a local NOR recovery delay");
+    settle_presence();
+    test_require(sdk_test::busy_wait_cycles >= before_reconnect + 5000u * 150u,
+                 "console reconnect skipped presence qualification");
     test_require(!snes_bus_usb_mode(),
                  "asserted SNES_PRES did not select SNES mode");
     require_control_word(SNES_CONTROL_CONSOLE_IDLE,
@@ -405,6 +411,103 @@ static void test_console_presence_and_local_reset() {
                  "console reconnect enabled C_OE# before releasing local I_RST#");
     require_translated_strobes_input("console reconnect drove /I_RD or /I_WR");
     sdk_test::gpio_change_hook = nullptr;
+}
+
+static void test_presence_interlock() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+    snes_bus_service();
+    test_require(!snes_bus_console_mode() && !snes_bus_usb_mode() &&
+                 !sdk_test::gpio_level[SNES_O_RESET_N_PIN],
+                 "power loss did not immediately revoke both owners");
+    sdk_test::set_gpio_level(SNES_PRES_PIN, true);
+    settle_presence();
+    test_require(snes_bus_console_mode(), "presence bounce did not recover console");
+    sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+    settle_presence();
+    test_require(snes_bus_usb_mode(), "qualified power loss did not allow USB");
+    snes_bus_set_console_allowed(false);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, true);
+    settle_presence();
+    test_require(!snes_bus_console_mode() && !snes_bus_usb_mode() &&
+                 !sdk_test::gpio_level[SNES_O_RESET_N_PIN] &&
+                 !sdk_test::pio[PIO2_INDEX].enabled[READ_SM],
+                 "incomplete installation released console reset");
+    sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+    settle_presence();
+    test_require(snes_bus_usb_mode(), "interrupted upload could not be recovered");
+    snes_bus_set_console_allowed(true);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, true);
+    settle_presence();
+    test_require(snes_bus_console_mode() && sdk_test::gpio_level[SNES_O_RESET_N_PIN],
+                 "verified installation did not release console");
+}
+
+static void test_legacy_power_loss() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx2_config);
+    sdk_test::set_gpio_level(SNES_I_CART_N_PIN, false);
+    sdk_test::tight_loop_hook = [] {
+        sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+        snes_bus_service();
+    };
+    test_require(snes_rom_read(nullptr, 0x1234) == 0xFF,
+                 "power loss did not cancel pending legacy read");
+    sdk_test::tight_loop_hook = nullptr;
+    settle_presence();
+    test_require(snes_bus_usb_mode(), "pending legacy read blocked standalone transition");
+    sdk_test::set_gpio_level(SNES_PRES_PIN, true);
+    sdk_test::set_gpio_level(SNES_I_CART_N_PIN, true);
+    settle_presence();
+    sdk_test::tight_loop_hook = snes_bus_service;
+    sdk_test::busy_wait_hook = [] {
+        sdk_test::busy_wait_hook = nullptr;
+        sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+        snes_bus_service();
+        test_require(sdk_test::gpio_dir[SNES_A0_PIN],
+                     "mode handoff stole pins during a granted read");
+    };
+    (void)snes_rom_read(nullptr, 0x1234);
+    sdk_test::tight_loop_hook = nullptr;
+    settle_presence();
+    test_require(snes_bus_usb_mode(), "granted legacy read blocked standalone transition");
+}
+
+static void test_queue_overflow_fault() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    inject_write(0x00, 0x703A, 0x18);
+    inject_write(0x00, 0x701E, 0);
+    inject_write(0x00, 0x701F, 0);
+    test_require(fx.running(), "overflow setup did not start guest");
+    for (unsigned i = 0; i < 256; ++i)
+        inject_write(0x00, 0x7038, 0x55);
+    test_require(snes_pio_queue_fault() && !sdk_test::gpio_level[SNES_O_RESET_N_PIN],
+                 "full command queue failed to hold reset");
+    snes_bus_service();
+    test_require(snes_bus_fault_reason() && !snes_bus_console_mode(),
+                 "full command queue failed to latch runtime fault");
+}
+
+static void test_runtime_resume_failure() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+    settle_presence();
+    sdk_test::pio[PIO0_INDEX].fail_sm_init = true;
+    sdk_test::set_gpio_level(SNES_PRES_PIN, true);
+    settle_presence();
+    test_require(snes_bus_fault_reason() && !snes_bus_console_mode() &&
+                 !sdk_test::gpio_level[SNES_O_RESET_N_PIN],
+                 "runtime PIO failure did not isolate console");
+    sdk_test::set_gpio_level(SNES_PRES_PIN, false);
+    test_require(snes_bus_fault_usb_mode() && !snes_bus_usb_mode(),
+                 "runtime PIO failure did not permit diagnostic media");
 }
 
 static void test_startup_resource_failure() {
@@ -475,7 +578,7 @@ static void test_nor_reset_elapsed_time() {
         }
     };
     sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
-    snes_bus_service();
+    settle_presence();
     const auto usb = snes_bus_nor_reset_timing();
     test_require(usb.guard_us == 1000 && usb.released_us - usb.asserted_us >= 1201 &&
                      usb.wait_us == 2 && usb.ready_us - usb.released_us >= 2,
@@ -589,6 +692,10 @@ int main() {
     test_usb_first_reset();
     test_console_presence_and_local_reset();
     test_nor_reset_elapsed_time();
+    test_presence_interlock();
+    test_legacy_power_loss();
+    test_queue_overflow_fault();
+    test_runtime_resume_failure();
     test_startup_resource_failure();
     test_pio_reset_reaches_core1();
     test_post_reset_write_cannot_overtake_reset();

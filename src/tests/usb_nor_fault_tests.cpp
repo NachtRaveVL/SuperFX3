@@ -106,6 +106,8 @@ ParallelRomBus parallel_rom_gpio_bus() {
     return {nullptr, read, write, time, nullptr, nullptr, check_continuity};
 }
 bool snes_bus_usb_mode() { return started && !present; }
+void snes_bus_poll_presence() {}
+void snes_bus_set_console_allowed(bool) {}
 bool snes_bus_fault_usb_mode() { return !started && !present; }
 SnesNorResetTiming snes_bus_nor_reset_timing() {
     return {5000, 6000, 6001, 7001, 1000, 1000};

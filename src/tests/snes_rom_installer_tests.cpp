@@ -9,6 +9,7 @@
 
 static bool qspi_usb = true;
 bool snes_bus_usb_mode() { return qspi_usb; }
+void snes_bus_poll_presence() {}
 
 struct Nor {
     struct Region { uint32_t size, count; };

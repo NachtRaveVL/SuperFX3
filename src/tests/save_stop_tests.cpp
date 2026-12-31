@@ -14,8 +14,9 @@ static bool returned = false;
 static unsigned saves = 0;
 static unsigned rom_reads = 0;
 bool snes_bus_usb_mode() { return false; }
-void snes_pio_pause() { test_fail("live SAVE must not assert reset or pause PIO"); }
-void snes_pio_resume() { test_fail("live SAVE must not assert reset or pause PIO"); }
+bool snes_bus_console_mode() { return true; }
+bool snes_bus_begin_reset_save() { test_fail("live SAVE must not assert reset or pause PIO"); return false; }
+void snes_bus_end_reset_save() { test_fail("live SAVE must not assert reset or pause PIO"); }
 
 static uint8_t rom_read(void*, uint32_t) {
     test_require(sdk_flash::xip && !sdk_flash::safe, "guest fetch during save");

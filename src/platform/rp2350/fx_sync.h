@@ -42,6 +42,7 @@ uint8_t fx_sync_blocked_rom_value(uint32_t addr);
 /// Resets immediately or queues reset for core 1 when it owns the SuperFX state.
 /// @return True when reset was applied or successfully queued, or false when the command queue is full.
 bool fx_sync_reset();
+bool fx_sync_idle();
 
 // Live SD window: core 1 is between instructions and core 0 serves only SRAM paths.
 bool fx_sync_sd_begin();

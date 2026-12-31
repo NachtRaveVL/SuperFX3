@@ -71,6 +71,7 @@ uint8_t read_byte(void*, uint32_t address) {
 }
 
 void write_byte(void*, uint32_t address, uint8_t data) {
+    snes_bus_poll_presence();
     // Abort may reset the NOR after SNES presence changes, but only while
     // translators remain isolated. Ordinary programming still requires USB mode.
     const bool isolated_reset = snes_bus_local_mode() && address == 0 && data == 0xF0;
@@ -103,6 +104,11 @@ uint64_t time_us(void*) {
 
 void delay_us(void*, uint32_t us) {
     busy_wait_at_least_cycles(us * CYCLES_PER_US);
+}
+
+bool available(void*) {
+    snes_bus_poll_presence();
+    return snes_bus_usb_mode();
 }
 
 ParallelRomContinuity check_continuity(void*) {
@@ -145,5 +151,5 @@ ParallelRomContinuity check_continuity(void*) {
 }
 
 ParallelRomBus parallel_rom_gpio_bus() {
-    return {nullptr, read_byte, write_byte, time_us, nullptr, delay_us, check_continuity};
+    return {nullptr, read_byte, write_byte, time_us, nullptr, delay_us, check_continuity, available};
 }
