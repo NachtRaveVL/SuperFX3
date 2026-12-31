@@ -145,7 +145,9 @@ SetupCurrentTest:
     cmp #SETUP_PLOT
     beq @plot
     cmp #SETUP_CLEAR
-    beq @clear
+    bne :+
+    jmp @clear
+:
     cmp #SETUP_C2P_NOOP
     bne :+
     jmp @c2p
