@@ -103,7 +103,6 @@ FxBackend fx_backend_create(Rp2350FxBackendContext* context) {
     return backend;
 }
 
-#if SUPERFX3_AUDIO_SD
 bool fx_backend_sd_safe(const FxBackend& backend) {
     const uintptr_t context = reinterpret_cast<uintptr_t>(backend.context);
     if (context < SRAM_BASE || context > SRAM_END - sizeof(Rp2350FxBackendContext))
@@ -114,4 +113,3 @@ bool fx_backend_sd_safe(const FxBackend& backend) {
         backend.ram_read == fx_ram_read && backend.ram_write == fx_ram_write &&
         backend.set_irq == fx_set_irq && ctx->irq_write == snes_irq_write;
 }
-#endif

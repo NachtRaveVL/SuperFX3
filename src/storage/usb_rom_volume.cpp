@@ -47,10 +47,22 @@ UsbRomVolume::UsbRomVolume(const UsbRomSink& sink) : sink_(sink) {
 }
 
 void UsbRomVolume::set_capacity(uint32_t capacity) {
+    fault_readme_ = nullptr;
     capacity_ = capacity;
     staging_pages_ = capacity / PAGE_SIZE + 4u;
     block_count_ = FIRST_UPLOAD_BLOCK + staging_pages_ * SECTORS_PER_CLUSTER;
     fat12_ = staging_pages_ + 1u < 4085u;
+    reset();
+}
+
+void UsbRomVolume::set_fault(const char* diagnostic) {
+    fault_readme_ = diagnostic ? diagnostic : "SuperFX3 startup failure. Programming disabled.\r\n";
+    capacity_ = 0;
+    // A conventional 1 MiB FAT12 virtual disk, independent of NOR capacity.
+    // Unused sectors return zero and no sink is accessible in fault mode.
+    staging_pages_ = (1024u * 1024u) / PAGE_SIZE + 4u;
+    block_count_ = FIRST_UPLOAD_BLOCK + staging_pages_ * SECTORS_PER_CLUSTER;
+    fat12_ = true;
     reset();
 }
 
@@ -70,12 +82,13 @@ void UsbRomVolume::reset() {
     }
 
     // Volume label and a one-cluster readme leave cluster 3 as the first free cluster.
-    memcpy(root_, "SUPERFX3    ", 11);
+    memcpy(root_, read_only() ? "FX3FAILED  " : "SUPERFX3   ", 11);
     root_[11] = 0x08;
     memcpy(root_ + 32, "README  TXT", 11);
     root_[32 + 11] = 0x21;
     put16(root_ + 32, 26, README_CLUSTER);
-    put32(root_ + 32, 28, static_cast<uint32_t>(sizeof(README_TEXT) - 1u));
+    const char* readme = read_only() ? fault_readme_ : README_TEXT;
+    put32(root_ + 32, 28, static_cast<uint32_t>(strlen(readme)));
 
     sink_started_ = false;
     completion_sent_ = false;
@@ -114,6 +127,10 @@ bool UsbRomVolume::flush() {
 bool UsbRomVolume::eject() {
     if (completion_sent_)
         return true;
+    if (read_only()) {
+        completion_sent_ = true;
+        return true;
+    }
     const uint8_t* selected = nullptr;
     for (size_t offset = 0; offset + 32u <= sizeof(root_); offset += 32u) {
         const uint8_t* entry = root_ + offset;
@@ -188,7 +205,7 @@ bool UsbRomVolume::read(uint32_t lba, uint8_t* data, size_t size) const {
         put32(data, 32, block_count_);
         data[36] = 0x80; data[38] = 0x29;
         put32(data, 39, 0x53335833u);
-        memcpy(data + 43, "SUPERFX3   ", 11);
+        memcpy(data + 43, read_only() ? "FX3FAILED  " : "SUPERFX3   ", 11);
         memcpy(data + 54, fat12_ ? "FAT12   " : "FAT16   ", 8);
         data[510] = 0x55; data[511] = 0xAA;
         return true;
@@ -212,14 +229,15 @@ bool UsbRomVolume::read(uint32_t lba, uint8_t* data, size_t size) const {
         const uint16_t cluster = static_cast<uint16_t>(relative / SECTORS_PER_CLUSTER + 2u);
         const uint32_t within = (relative % SECTORS_PER_CLUSTER) * BLOCK_SIZE;
         if (cluster == README_CLUSTER) {
-            if (within < sizeof(README_TEXT) - 1u) {
-                const size_t count = (sizeof(README_TEXT) - 1u - within) < BLOCK_SIZE ?
-                    sizeof(README_TEXT) - 1u - within : BLOCK_SIZE;
-                memcpy(data, README_TEXT + within, count);
+            const char* readme = read_only() ? fault_readme_ : README_TEXT;
+            const size_t length = strlen(readme);
+            if (within < length) {
+                const size_t count = length - within < BLOCK_SIZE ? length - within : BLOCK_SIZE;
+                memcpy(data, readme + within, count);
             }
             return true;
         }
-        if (sink_started_ && sink_.read && cluster >= 3) {
+        if (!read_only() && sink_started_ && sink_.read && cluster >= 3) {
             const uint32_t file_offset = (static_cast<uint32_t>(cluster) - 3u) * PAGE_SIZE + within;
             for (uint32_t index = 0; index < BLOCK_SIZE; ++index)
                 data[index] = sink_.read(sink_.context, file_offset + index);
@@ -230,7 +248,7 @@ bool UsbRomVolume::read(uint32_t lba, uint8_t* data, size_t size) const {
 }
 
 bool UsbRomVolume::write(uint32_t lba, const uint8_t* data, size_t size) {
-    if (!data || size != BLOCK_SIZE || lba >= block_count_ || completion_sent_)
+    if (read_only() || !data || size != BLOCK_SIZE || lba >= block_count_ || completion_sent_)
         return false;
     if (lba >= FAT1_START && lba < FAT1_START + FAT_SECTORS) {
         const uint32_t offset = (lba - FAT1_START) * BLOCK_SIZE;

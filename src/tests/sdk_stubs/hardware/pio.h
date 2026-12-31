@@ -28,16 +28,25 @@ inline int pio_claim_unused_sm(PIO pio, bool) {
         return -1;
     return static_cast<int>(state.next_sm++);
 }
+inline bool pio_can_add_program(PIO pio, const pio_program_t*) {
+    return sdk_test::pio.at(pio_test_index(pio)).next_offset < 32;
+}
 inline int pio_add_program(PIO pio, const pio_program_t*) {
     auto& state = sdk_test::pio.at(pio_test_index(pio));
     return static_cast<int>(state.next_offset++);
 }
 inline int pio_sm_init(PIO pio, uint sm, uint, const pio_sm_config*) {
-    sdk_test::pio.at(pio_test_index(pio)).initialized.at(sm) = true;
+    auto& state = sdk_test::pio.at(pio_test_index(pio));
+    if (state.fail_sm_init)
+        return -1;
+    state.initialized.at(sm) = true;
     return 0;
 }
 inline int pio_set_gpio_base(PIO pio, uint base) {
-    sdk_test::pio.at(pio_test_index(pio)).gpio_base = base;
+    auto& state = sdk_test::pio.at(pio_test_index(pio));
+    if (state.fail_gpio_base)
+        return -1;
+    state.gpio_base = base;
     return 0;
 }
 inline void pio_sm_set_enabled(PIO pio, uint sm, bool enabled) {

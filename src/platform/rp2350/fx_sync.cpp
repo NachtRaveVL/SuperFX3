@@ -53,10 +53,8 @@ static std::atomic<bool> g_video_owns_ram {false};
 static std::atomic<bool> g_irq_clear_pending {false};
 static std::atomic<uint32_t> g_runtime_snapshot {0};
 static std::atomic<uint32_t> g_access_snapshot {FX_SYNC_ACCESS_ROM | FX_SYNC_ACCESS_RAM};
-#if SUPERFX3_AUDIO_SD
 static std::atomic<bool> g_sd_reset {false};
 static std::atomic<uint32_t> g_sd_reset_position {0};
-#endif
 
 // Enters the short cross-core gate used when ownership of FxState can change.
 static __force_inline void fx_sync_lock_state() {
@@ -183,9 +181,7 @@ void fx_sync_init(SuperFx& fx, const FxBackend& backend) {
     g_core1_owns_fx.store(false, std::memory_order_relaxed);
     g_video_owns_ram.store(false, std::memory_order_relaxed);
     g_irq_clear_pending.store(false, std::memory_order_relaxed);
-#if SUPERFX3_AUDIO_SD
     g_sd_reset.store(false, std::memory_order_relaxed);
-#endif
 
     fx_sync_publish_state();
 }
@@ -486,7 +482,6 @@ bool fx_sync_reset() {
     return true;
 }
 
-#if SUPERFX3_AUDIO_SD
 bool fx_sync_sd_begin() {
     fx_sync_lock_state();
     bool safe = g_fx && g_fx->config().chip == FxChip::FX3;
@@ -563,7 +558,6 @@ void fx_sync_sd_drain_writes() {
         fx_sync_unlock_state();
     }
 }
-#endif
 
 bool fx_sync_video_acquire() {
     fx_sync_lock_state();

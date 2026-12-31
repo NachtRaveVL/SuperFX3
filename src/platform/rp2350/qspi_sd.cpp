@@ -13,7 +13,6 @@
 #include "pico.h"
 #include "pico/stdlib.h"
 
-#if SUPERFX3_AUDIO_SD
 #include "hardware/structs/io_qspi.h"
 #include "hardware/structs/pads_qspi.h"
 #include "hardware/structs/qmi.h"
@@ -201,12 +200,10 @@ QspiSdResult __no_inline_not_in_flash_func(qspi_sd_transfer_sram)(
 }
 
 }
-#endif
 
 QspiSdResult qspi_sd_command(const uint8_t* command, uint8_t* response,
                             uint32_t response_size, uint8_t* block,
                             uint32_t block_size, uint32_t clock_hz) {
-#if SUPERFX3_AUDIO_SD
     if (sio_hw->cpuid != 1 || !command || !response ||
         (response_size != 1 && response_size != 5) ||
         (block_size && (block_size != 16 && block_size != 512)) ||
@@ -222,16 +219,10 @@ QspiSdResult qspi_sd_command(const uint8_t* command, uint8_t* response,
                                                     half_cycles, true, true, block, block_size);
     qspi_bus_audio_end();
     return result;
-#else
-    (void)command; (void)response; (void)response_size; (void)block;
-    (void)block_size; (void)clock_hz;
-    return QspiSdResult::Unavailable;
-#endif
 }
 
 QspiSdResult qspi_sd_exchange(const uint8_t* tx, uint8_t* rx, uint32_t size,
                              uint32_t clock_hz, bool select) {
-#if SUPERFX3_AUDIO_SD
     if (sio_hw->cpuid != 1 || !size || size > 4096u || clock_hz < 250000u ||
         clock_hz > 4000000u || !sram_buffer(tx, size) || !sram_buffer(rx, size))
         return QspiSdResult::Unavailable;
@@ -243,8 +234,4 @@ QspiSdResult qspi_sd_exchange(const uint8_t* tx, uint8_t* rx, uint32_t size,
     const QspiSdResult result = qspi_sd_transfer_sram(tx, rx, size, half_cycles, select);
     qspi_bus_audio_end();
     return result;
-#else
-    (void)tx; (void)rx; (void)size; (void)clock_hz; (void)select;
-    return QspiSdResult::Unavailable;
-#endif
 }

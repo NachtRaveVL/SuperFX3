@@ -23,18 +23,6 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SUPERFX3_BOARD_REVISION "A" CACHE STRING "SuperFX3 PCB revision (A or B)")
-set_property(CACHE SUPERFX3_BOARD_REVISION PROPERTY STRINGS A B)
-if(SUPERFX3_BOARD_REVISION STREQUAL "A")
-    set(SUPERFX3_BOARD_REVISION_NUMBER 1)
-    set(SUPERFX3_AUDIO_SD_ENABLED 0)
-elseif(SUPERFX3_BOARD_REVISION STREQUAL "B")
-    set(SUPERFX3_BOARD_REVISION_NUMBER 2)
-    set(SUPERFX3_AUDIO_SD_ENABLED 1)
-else()
-    message(FATAL_ERROR "SUPERFX3_BOARD_REVISION must be A or B")
-endif()
-
 pico_sdk_init()
 
 if(PICO_SDK_VERSION_STRING VERSION_LESS "2.3.0")
@@ -96,30 +84,22 @@ target_include_directories(superfx3 PRIVATE
 )
 
 target_compile_definitions(superfx3 PRIVATE
-    SUPERFX3_BOARD_REVISION=${SUPERFX3_BOARD_REVISION_NUMBER}
-    SUPERFX3_AUDIO_SD=${SUPERFX3_AUDIO_SD_ENABLED}
-    $<$<AND:$<CONFIG:Debug>,$<STREQUAL:${SUPERFX3_BOARD_REVISION},A>>:PARAM_ASSERTIONS_ENABLED_HARDWARE_PIO=1>
+    PARAM_ASSERTIONS_ENABLED_HARDWARE_PIO=0
+    PICO_NO_RAM_VECTOR_TABLE=0
 )
-
-if(SUPERFX3_BOARD_REVISION STREQUAL "B")
-    target_compile_definitions(superfx3 PRIVATE
-        PARAM_ASSERTIONS_ENABLED_HARDWARE_PIO=0
-        PICO_NO_RAM_VECTOR_TABLE=0
-    )
-    # Live SD roots must not acquire compiler-generated flash jump/lookup tables.
-    set_source_files_properties(
-        src/audio/fx3_audio_stream.cpp
-        src/video/fx3_video_stream.cpp
-        src/fx/fx_registers.cpp
-        src/platform/rp2350/fx_sync.cpp
-        src/platform/rp2350/fx_backend.cpp
-        src/platform/rp2350/snes_pio.cpp
-        src/platform/rp2350/snes_bus.cpp
-        src/platform/rp2350/qspi_bus.cpp
-        src/platform/rp2350/qspi_sd.cpp
-        PROPERTIES COMPILE_OPTIONS "-O2;-fno-jump-tables;-fno-tree-switch-conversion;-fno-lto"
-    )
-endif()
+# Live SD roots must not acquire compiler-generated flash jump/lookup tables.
+set_source_files_properties(
+    src/audio/fx3_audio_stream.cpp
+    src/video/fx3_video_stream.cpp
+    src/fx/fx_registers.cpp
+    src/platform/rp2350/fx_sync.cpp
+    src/platform/rp2350/fx_backend.cpp
+    src/platform/rp2350/snes_pio.cpp
+    src/platform/rp2350/snes_bus.cpp
+    src/platform/rp2350/qspi_bus.cpp
+    src/platform/rp2350/qspi_sd.cpp
+    PROPERTIES COMPILE_OPTIONS "-O2;-fno-jump-tables;-fno-tree-switch-conversion;-fno-lto"
+)
 
 target_compile_options(superfx3 PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>
@@ -192,14 +172,12 @@ elseif(SUPERFX3_AOT_BINARY OR SUPERFX3_AOT_SYMBOLS OR SUPERFX3_AOT_ENTRIES)
     message(FATAL_ERROR "AOT inputs require SUPERFX3_AOT_ROM for runtime identity validation")
 endif()
 
-if(SUPERFX3_BOARD_REVISION STREQUAL "B")
-    add_custom_command(TARGET superfx3 POST_BUILD
-        COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_LIST_DIR}/src/tools/check_qspi_sd_sram.py
-                $<TARGET_FILE:superfx3> --objdump ${CMAKE_OBJDUMP}
-        VERBATIM
-    )
-endif()
+add_custom_command(TARGET superfx3 POST_BUILD
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_LIST_DIR}/src/tools/check_qspi_sd_sram.py
+            $<TARGET_FILE:superfx3> --objdump ${CMAKE_OBJDUMP}
+    VERBATIM
+)
 
 add_custom_command(
     TARGET superfx3

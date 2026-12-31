@@ -9,10 +9,6 @@
 
 #include <stdint.h>
 
-#ifndef SUPERFX3_AUDIO_SD
-#define SUPERFX3_AUDIO_SD 0
-#endif
-
 enum class Fx3AudioCommand : uint8_t {
     Stop,
     Play,

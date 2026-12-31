@@ -20,7 +20,6 @@ std::atomic<uint8_t> g_status {static_cast<uint8_t>(Fx3AudioStatus::Idle)};
 std::atomic<uint8_t> g_error {static_cast<uint8_t>(Fx3AudioError::None)};
 std::atomic<uint8_t> g_spc_level {0};
 
-#if SUPERFX3_AUDIO_SD
 constexpr uint32_t FIFO_MASK = fx3_audio::FIFO_SIZE - 1u;
 constexpr uint32_t BRR_BLOCK_SIZE = 9;
 constexpr uint32_t PACKET_SIZE = 3;
@@ -496,7 +495,6 @@ void __not_in_flash_func(report_event)(uint8_t value) {
             break;
     }
 }
-#endif
 }
 
 void fx3_audio_init(const Fx3AudioSource& source) {
@@ -506,7 +504,6 @@ void fx3_audio_init(const Fx3AudioSource& source) {
     g_status.store(static_cast<uint8_t>(Fx3AudioStatus::Idle), std::memory_order_relaxed);
     g_error.store(static_cast<uint8_t>(Fx3AudioError::None), std::memory_order_relaxed);
     g_spc_level.store(0, std::memory_order_relaxed);
-#if SUPERFX3_AUDIO_SD
     if (!g_page_gate_initialized) {
         critical_section_init(&g_page_gate);
         g_page_gate_initialized = true;
@@ -523,13 +520,9 @@ void fx3_audio_init(const Fx3AudioSource& source) {
     for (auto& counter : g_counters)
         counter.store(0, std::memory_order_relaxed);
     reset_stream();
-#else
-    (void)source;
-#endif
 }
 
 void fx3_audio_task() {
-#if SUPERFX3_AUDIO_SD
     process_command();
     const Fx3AudioStatus status = static_cast<Fx3AudioStatus>(
         g_status.load(std::memory_order_acquire));
@@ -544,16 +537,10 @@ void fx3_audio_task() {
     while (build_page()) {}
     refresh_offer();
     update_status();
-#endif
 }
 
 void __not_in_flash_func(fx3_audio_request_reset)() {
-#if SUPERFX3_AUDIO_SD
     g_reset_requested.store(true, std::memory_order_release);
-#else
-    g_error.store(static_cast<uint8_t>(Fx3AudioError::None), std::memory_order_release);
-    g_status.store(static_cast<uint8_t>(Fx3AudioStatus::Idle), std::memory_order_release);
-#endif
 }
 
 bool __not_in_flash_func(fx3_audio_mmio_address)(uint32_t address) {
@@ -581,7 +568,6 @@ uint8_t __not_in_flash_func(fx3_audio_host_read)(uint16_t address) {
             return g_error.load(std::memory_order_acquire);
         case fx3_audio::SpcLevel:
             return g_spc_level.load(std::memory_order_acquire);
-#if SUPERFX3_AUDIO_SD
         case fx3_audio::HdmaPage: {
             critical_section_enter_blocking(&g_page_gate);
             const uint8_t page = offered_page();
@@ -599,17 +585,9 @@ uint8_t __not_in_flash_func(fx3_audio_host_read)(uint16_t address) {
             critical_section_exit(&g_page_gate);
             return sequence;
         }
-#else
-        case fx3_audio::HdmaPage:
-        case fx3_audio::HdmaSequence:
-        case fx3_audio::HdmaLastSequence:
-            return fx3_audio::NO_PAGE;
-#endif
         default:
-#if SUPERFX3_AUDIO_SD
             if (offset >= fx3_audio::CounterBase)
                 return counter_read(offset);
-#endif
             break;
     }
     return 0xFF;
@@ -624,23 +602,9 @@ void __not_in_flash_func(fx3_audio_host_write)(uint16_t address, uint8_t value) 
                               std::memory_order_release);
                 break;
             }
-#if SUPERFX3_AUDIO_SD
             if (!queue_command(value))
                 g_error.store(static_cast<uint8_t>(Fx3AudioError::CommandQueueFull),
                               std::memory_order_release);
-#else
-            if (value == static_cast<uint8_t>(Fx3AudioCommand::Stop)) {
-                g_error.store(static_cast<uint8_t>(Fx3AudioError::None),
-                              std::memory_order_release);
-                g_status.store(static_cast<uint8_t>(Fx3AudioStatus::Idle),
-                               std::memory_order_release);
-            } else if (value == static_cast<uint8_t>(Fx3AudioCommand::Play)) {
-                g_error.store(static_cast<uint8_t>(Fx3AudioError::Unavailable),
-                              std::memory_order_release);
-                g_status.store(static_cast<uint8_t>(Fx3AudioStatus::Error),
-                               std::memory_order_release);
-            }
-#endif
             break;
         case fx3_audio::AssetIdLow:
             g_asset_low.store(value, std::memory_order_release);
@@ -658,14 +622,11 @@ void __not_in_flash_func(fx3_audio_host_write)(uint16_t address, uint8_t value) 
             break;
         case fx3_audio::SpcLevel:
             g_spc_level.store(value > 8 ? 8 : value, std::memory_order_release);
-#if SUPERFX3_AUDIO_SD
             critical_section_enter_blocking(&g_page_gate);
             // Leave one segment free for a partially written/decoding block.
             g_spc_credit = value >= 7 ? 0u : (7u - value) * SPC_SEGMENT_BYTES;
             critical_section_exit(&g_page_gate);
-#endif
             break;
-#if SUPERFX3_AUDIO_SD
         case fx3_audio::HdmaPage:
             if (!claim_page(value)) {
                 g_counters[fx3_audio::HdmaPagesMissed].fetch_add(1,
@@ -675,7 +636,6 @@ void __not_in_flash_func(fx3_audio_host_write)(uint16_t address, uint8_t value) 
         case fx3_audio::Event:
             report_event(value);
             break;
-#endif
         default:
             break;
     }
@@ -684,7 +644,6 @@ void __not_in_flash_func(fx3_audio_host_write)(uint16_t address, uint8_t value) 
 uint8_t __not_in_flash_func(fx3_audio_hdma_read)(uint16_t address) {
     if (address < fx3_audio::HDMA_BASE || address >= fx3_audio::HDMA_EMPTY)
         return 0;
-#if SUPERFX3_AUDIO_SD
     const uint16_t relative = static_cast<uint16_t>(address - fx3_audio::HDMA_BASE);
     const uint8_t page_index = static_cast<uint8_t>(relative / fx3_audio::HDMA_PAGE_SIZE);
     const uint16_t page_offset = static_cast<uint16_t>(relative % fx3_audio::HDMA_PAGE_SIZE);
@@ -696,8 +655,4 @@ uint8_t __not_in_flash_func(fx3_audio_hdma_read)(uint16_t address) {
         value = g_pages[page_index].data[page_offset];
     critical_section_exit(&g_page_gate);
     return value;
-#else
-    (void)address;
-#endif
-    return 0;
 }

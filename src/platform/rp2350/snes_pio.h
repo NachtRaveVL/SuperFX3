@@ -14,13 +14,16 @@
 void snes_pio_set_rom_map(SnesRomMap map, uint32_t ram_size = 128u * 1024u);
 
 /// Starts the PIO state machines that monitor SNES bus transactions.
-void snes_pio_start(SuperFx& fx);
+/// Returns a static error reason on failure, nullptr on success; PIO stays paused.
+const char* snes_pio_start(SuperFx& fx);
 /// Temporarily disconnects PIO control of the cartridge bus.
 void snes_pio_pause();
 /// Stops all PIO bus watchers before entering console-disconnected mode.
 void snes_pio_stop();
 /// Restores PIO control after a GSU-side physical ROM access.
 void snes_pio_resume();
+/// Non-panicking resume for startup before normal bus service is enabled.
+bool snes_pio_try_resume();
 /// Records a new GSU ROM ownership state and applies it immediately when /RD is idle.
 void snes_pio_request_rom_ownership(bool blocked);
 /// Applies any deferred GSU ROM ownership change at a safe /RD-high point.

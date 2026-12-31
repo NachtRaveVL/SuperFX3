@@ -24,12 +24,10 @@
 #include "pico.h"
 #include "pico/sync.h"
 #include "pico/stdlib.h"
-#if SUPERFX3_AUDIO_SD
 #include "hardware/structs/scb.h"
 #include "hardware/structs/systick.h"
 #include "hardware/structs/m33_eppb.h"
 #include "hardware/regs/addressmap.h"
-#endif
 
 #ifndef SNES_FX3
 #error "This firmware requires PICO_BOARD=snes_fx3"
@@ -258,7 +256,6 @@ static void __not_in_flash_func(snes_control_irq_handler)() {
     pio_interrupt_clear(pio1, 1);
 }
 
-#if SUPERFX3_AUDIO_SD
 static uint64_t g_sd_irq_mask = 0;
 static uint32_t g_sd_systick = 0;
 static uint32_t g_sd_exception_pending = 0;
@@ -369,30 +366,31 @@ void snes_pio_sd_end() {
         irq_set_enabled(irq, (g_sd_irq_mask & (uint64_t{1} << irq)) != 0);
     restore_interrupts(interrupts);
 }
-#endif
 
-static uint snes_claim_sm(PIO pio) {
-    const int sm = pio_claim_unused_sm(pio, true);
-    return static_cast<uint>(sm);
+static bool snes_claim_sm(PIO pio, uint& sm) {
+    const int claimed = pio_claim_unused_sm(pio, false);
+    if (claimed < 0)
+        return false;
+    sm = static_cast<uint>(claimed);
+    return true;
 }
 
-static uint snes_add_program(PIO pio, const pio_program_t* program) {
-    const int offset = pio_add_program(pio, program);
-    if (offset < 0)
-        panic("Unable to load PIO program");
-    return static_cast<uint>(offset);
+static bool snes_add_program(PIO pio, const pio_program_t* program, uint& offset) {
+    if (!pio_can_add_program(pio, program))
+        return false;
+    const int loaded = pio_add_program(pio, program);
+    if (loaded < 0)
+        return false;
+    offset = static_cast<uint>(loaded);
+    return true;
 }
 
-static void snes_init_sm(PIO pio, uint sm, uint offset, const pio_sm_config* config) {
-    if (pio_sm_init(pio, sm, offset, config) < 0)
-        panic("Unable to initialize PIO state machine");
-}
-
-static uint snes_claim_dma() {
-    const int channel = dma_claim_unused_channel(true);
-    if (channel < 0)
-        panic("Unable to claim SNES bus DMA channel");
-    return static_cast<uint>(channel);
+static bool snes_claim_dma(uint& channel) {
+    const int claimed = dma_claim_unused_channel(false);
+    if (claimed < 0)
+        return false;
+    channel = static_cast<uint>(claimed);
+    return true;
 }
 
 static dma_channel_config snes_dma_config(uint channel, uint dreq) {
@@ -489,26 +487,33 @@ void snes_pio_stop() {
     critical_section_exit(&g_pio_gate);
 }
 
-void snes_pio_resume() {
+static bool snes_init_sms() {
+    return pio_sm_init(pio0, g_control_sm, g_control_offset, &g_control_config) >= 0 &&
+           pio_sm_init(pio0, g_write_address_sm, g_write_address_offset, &g_write_address_config) >= 0 &&
+           pio_sm_init(pio1, g_write_trigger_sm, g_write_trigger_offset, &g_write_trigger_config) >= 0 &&
+           pio_sm_init(pio1, g_write_capture_sm, g_write_capture_offset, &g_write_capture_config) >= 0 &&
+           pio_sm_init(pio1, g_reset_sm, g_reset_offset, &g_reset_config) >= 0 &&
+           pio_sm_init(pio2, g_read_sm, g_read_offset, &g_read_config) >= 0;
+}
+
+bool snes_pio_try_resume() {
     if (!g_pio_started.load(std::memory_order_acquire))
-        return;
+        return false;
 
     critical_section_enter_blocking(&g_pio_gate);
     if (!g_pio_paused.load(std::memory_order_acquire)) {
         critical_section_exit(&g_pio_gate);
-        return;
+        return true;
     }
 
     pio_interrupt_clear(pio1, 1);
     pio_interrupt_clear(pio1, 2);
     pio_interrupt_clear(pio2, 0);
 
-    snes_init_sm(pio0, g_control_sm, g_control_offset, &g_control_config);
-    snes_init_sm(pio0, g_write_address_sm, g_write_address_offset, &g_write_address_config);
-    snes_init_sm(pio1, g_write_trigger_sm, g_write_trigger_offset, &g_write_trigger_config);
-    snes_init_sm(pio1, g_write_capture_sm, g_write_capture_offset, &g_write_capture_config);
-    snes_init_sm(pio1, g_reset_sm, g_reset_offset, &g_reset_config);
-    snes_init_sm(pio2, g_read_sm, g_read_offset, &g_read_config);
+    if (!snes_init_sms()) {
+        critical_section_exit(&g_pio_gate);
+        return false;
+    }
 
     snes_start_dma();
 
@@ -541,9 +546,15 @@ void snes_pio_resume() {
 
     g_pio_paused.store(false, std::memory_order_release);
     critical_section_exit(&g_pio_gate);
+    return true;
 }
 
-void snes_pio_start(SuperFx& fx) {
+void snes_pio_resume() {
+    if (g_pio_started.load(std::memory_order_acquire) && !snes_pio_try_resume())
+        panic("Unable to initialize PIO state machine");
+}
+
+const char* snes_pio_start(SuperFx& fx) {
     g_fx = &fx;
     critical_section_init(&g_pio_gate);
     g_pio_started.store(false, std::memory_order_relaxed);
@@ -553,22 +564,26 @@ void snes_pio_start(SuperFx& fx) {
     if (pio_set_gpio_base(pio0, SNES_PIO_LOWER_BASE) < 0 ||
         pio_set_gpio_base(pio1, SNES_PIO_UPPER_BASE) < 0 ||
         pio_set_gpio_base(pio2, SNES_PIO_UPPER_BASE) < 0) {
-        panic("Unable to configure RP2350B PIO GPIO windows");
+        return "Unable to configure RP2350B PIO GPIO windows";
     }
 
-    g_control_sm = snes_claim_sm(pio0);
-    g_write_address_sm = snes_claim_sm(pio0);
-    g_write_trigger_sm = snes_claim_sm(pio1);
-    g_write_capture_sm = snes_claim_sm(pio1);
-    g_reset_sm = snes_claim_sm(pio1);
-    g_read_sm = snes_claim_sm(pio2);
+    // No state machine, DMA or IRQ is enabled until all resources are valid.
+    // On failure leave everything isolated; the fault path does not retry startup.
+    if (!snes_claim_sm(pio0, g_control_sm) ||
+        !snes_claim_sm(pio0, g_write_address_sm) ||
+        !snes_claim_sm(pio1, g_write_trigger_sm) ||
+        !snes_claim_sm(pio1, g_write_capture_sm) ||
+        !snes_claim_sm(pio1, g_reset_sm) ||
+        !snes_claim_sm(pio2, g_read_sm))
+        return "Unable to claim SNES PIO state machine";
 
-    g_control_offset = snes_add_program(pio0, &snes_control_output_program);
-    g_write_address_offset = snes_add_program(pio0, &snes_write_address_program);
-    g_write_trigger_offset = snes_add_program(pio1, &snes_write_trigger_program);
-    g_write_capture_offset = snes_add_program(pio1, &snes_write_capture_program);
-    g_reset_offset = snes_add_program(pio1, &snes_reset_program);
-    g_read_offset = snes_add_program(pio2, &snes_read_program);
+    if (!snes_add_program(pio0, &snes_control_output_program, g_control_offset) ||
+        !snes_add_program(pio0, &snes_write_address_program, g_write_address_offset) ||
+        !snes_add_program(pio1, &snes_write_trigger_program, g_write_trigger_offset) ||
+        !snes_add_program(pio1, &snes_write_capture_program, g_write_capture_offset) ||
+        !snes_add_program(pio1, &snes_reset_program, g_reset_offset) ||
+        !snes_add_program(pio2, &snes_read_program, g_read_offset))
+        return "Unable to load SNES PIO program";
 
     g_control_config = snes_control_output_program_get_default_config(g_control_offset);
     g_write_address_config = snes_write_address_program_get_default_config(g_write_address_offset);
@@ -592,16 +607,13 @@ void snes_pio_start(SuperFx& fx) {
     sm_config_set_in_shift(&g_read_config, false, false, 32);
     sm_config_set_out_shift(&g_read_config, true, false, 32);
 
-    snes_init_sm(pio0, g_control_sm, g_control_offset, &g_control_config);
-    snes_init_sm(pio0, g_write_address_sm, g_write_address_offset, &g_write_address_config);
-    snes_init_sm(pio1, g_write_trigger_sm, g_write_trigger_offset, &g_write_trigger_config);
-    snes_init_sm(pio1, g_write_capture_sm, g_write_capture_offset, &g_write_capture_config);
-    snes_init_sm(pio1, g_reset_sm, g_reset_offset, &g_reset_config);
-    snes_init_sm(pio2, g_read_sm, g_read_offset, &g_read_config);
+    if (!snes_init_sms())
+        return "Unable to initialize PIO state machine";
 
-    g_read_control_dma = snes_claim_dma();
-    g_write_trigger_dma = snes_claim_dma();
-    g_write_address_dma = snes_claim_dma();
+    if (!snes_claim_dma(g_read_control_dma) ||
+        !snes_claim_dma(g_write_trigger_dma) ||
+        !snes_claim_dma(g_write_address_dma))
+        return "Unable to claim SNES bus DMA channel";
     g_read_control_dma_config = snes_dma_config(
         g_read_control_dma, pio_get_dreq(pio2, g_read_sm, false)
     );
@@ -627,6 +639,7 @@ void snes_pio_start(SuperFx& fx) {
     irq_set_enabled(pio2_irq, true);
 
     g_pio_started.store(true, std::memory_order_release);
+    return nullptr;
 }
 
 bool snes_pio_reset_pending() {

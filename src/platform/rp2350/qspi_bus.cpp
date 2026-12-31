@@ -17,7 +17,6 @@
 
 namespace {
 std::atomic_flag g_owner = ATOMIC_FLAG_INIT;
-#if SUPERFX3_AUDIO_SD
 enum class AudioPhase : uint8_t { Idle, Requested, Preparing, Active, Ending };
 std::atomic<AudioPhase> g_audio_phase {AudioPhase::Idle};
 std::atomic<bool> g_audio_cancelled {false};
@@ -31,7 +30,6 @@ void __no_inline_not_in_flash_func(qspi_bus_core0_wait)() {
         __compiler_memory_barrier();
     }
 }
-#endif
 }
 
 bool qspi_bus_try_acquire() {
@@ -43,21 +41,14 @@ void qspi_bus_release() {
 }
 
 void __not_in_flash_func(qspi_bus_audio_cancel)() {
-#if SUPERFX3_AUDIO_SD
     g_audio_cancelled.store(true, std::memory_order_release);
-#endif
 }
 
 bool __not_in_flash_func(qspi_bus_audio_cancelled)() {
-#if SUPERFX3_AUDIO_SD
     return g_audio_cancelled.load(std::memory_order_acquire);
-#else
-    return true;
-#endif
 }
 
 bool qspi_bus_audio_begin() {
-#if SUPERFX3_AUDIO_SD
     if (!qspi_bus_try_acquire())
         return false;
     g_audio_cancelled.store(false, std::memory_order_relaxed);
@@ -82,13 +73,9 @@ bool qspi_bus_audio_begin() {
         }
         tight_loop_contents();
     }
-#else
-    return false;
-#endif
 }
 
 void qspi_bus_audio_end() {
-#if SUPERFX3_AUDIO_SD
     // XIP is restored before freeing the owner or publishing the end of this window.
     qspi_bus_release();
     g_audio_phase.store(AudioPhase::Ending, std::memory_order_release);
@@ -98,11 +85,9 @@ void qspi_bus_audio_end() {
         tight_loop_contents();
     }
     fx_sync_sd_drain_writes();
-#endif
 }
 
 void qspi_bus_core0_service() {
-#if SUPERFX3_AUDIO_SD
     AudioPhase expected = AudioPhase::Requested;
     if (!g_audio_phase.compare_exchange_strong(expected, AudioPhase::Preparing,
             std::memory_order_acq_rel, std::memory_order_acquire))
@@ -115,5 +100,4 @@ void qspi_bus_core0_service() {
     qspi_bus_core0_wait();
     snes_pio_sd_end();
     g_audio_phase.store(AudioPhase::Idle, std::memory_order_release);
-#endif
 }

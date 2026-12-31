@@ -4,6 +4,9 @@
 
 #include "test_support.h"
 #include "../platform/rp2350/fx_sync.h"
+#include "../platform/rp2350/qspi_bus.h"
+
+void qspi_bus_audio_cancel() { test_fail("unexpected SD cancellation"); }
 
 extern "C" const FxAotModule runtime_module;
 extern "C" uint32_t runtime_run(FxAotHost*, uint32_t);

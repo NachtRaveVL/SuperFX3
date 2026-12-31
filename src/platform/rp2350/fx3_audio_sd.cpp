@@ -8,11 +8,6 @@
 #include "fx3_audio_sd.h"
 #include "sd_audio_source.h"
 
-#ifndef SUPERFX3_BOARD_REVISION
-#define SUPERFX3_BOARD_REVISION 1
-#endif
-
-#if SUPERFX3_BOARD_REVISION >= 2
 // Weak hooks retain the source override used by host/bench integrations.
 extern "C" __attribute__((weak)) bool fx3_audio_sd_mount() { return sd_audio_mount(); }
 extern "C" __attribute__((weak)) bool fx3_audio_sd_open_file(const char* path) { return sd_audio_open(path); }
@@ -36,12 +31,7 @@ int32_t read(void*, uint8_t* data, uint32_t size) {
 }
 void close(void*) { fx3_audio_sd_close_file(); }
 }
-#endif
 
 Fx3AudioSource fx3_audio_sd_source() {
-#if SUPERFX3_BOARD_REVISION >= 2
     return {nullptr, open, read, close};
-#else
-    return {};
-#endif
 }

@@ -2,7 +2,11 @@
 #include <cstdio>
 
 #include "../platform/rp2350/fx_sync.h"
+#include "../platform/rp2350/qspi_bus.h"
+
 #include "test_support.h"
+
+void qspi_bus_audio_cancel() { test_fail("unexpected SD cancellation"); }
 
 // fx_sync publishes legacy GSU ROM ownership to the PIO layer. Host synchronization
 // tests record the request without trying to emulate PIO timing.

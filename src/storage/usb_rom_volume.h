@@ -42,6 +42,9 @@ public:
 
     explicit UsbRomVolume(const UsbRomSink& sink);
     void set_capacity(uint32_t capacity);
+    /// Mount a virtual read-only diagnostic volume; text must outlive the mount.
+    void set_fault(const char* diagnostic);
+    bool read_only() const { return fault_readme_ != nullptr; }
     void reset();
     bool read(uint32_t lba, uint8_t* data, size_t size) const;
     bool write(uint32_t lba, const uint8_t* data, size_t size);
@@ -77,4 +80,5 @@ private:
     bool fat12_ = false;
     bool sink_started_ = false;
     bool completion_sent_ = false;
+    const char* fault_readme_ = nullptr;
 };

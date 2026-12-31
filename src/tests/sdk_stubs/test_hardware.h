@@ -16,6 +16,8 @@ struct PioState {
     unsigned next_sm = 0;
     unsigned next_offset = 0;
     unsigned gpio_base = 0;
+    bool fail_gpio_base = false;
+    bool fail_sm_init = false;
     std::array<bool, SM_COUNT> enabled{};
     std::array<bool, SM_COUNT> initialized{};
     std::array<uint32_t, SM_COUNT> rx{};

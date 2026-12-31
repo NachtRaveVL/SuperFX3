@@ -143,7 +143,7 @@ void test_live_sd_and_cleanup() {
     snes_pio_set_rom_map(SnesRomMap::Fx3);
     sdk_test::set_gpio_level(SNES_PRES_PIN, true);
     sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, true);
-    snes_bus_start(fx);
+    test_require(snes_bus_start(fx) == nullptr, "SNES bus initialization failed");
     sdk_test::irq_enabled[15] = true;
     systick_hw->csr = 7;
     scb_hw->icsr = M33_ICSR_PENDSTSET_BITS | M33_ICSR_PENDSVSET_BITS;

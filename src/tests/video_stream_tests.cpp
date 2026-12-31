@@ -77,7 +77,6 @@ void start() {
 }
 
 int main(int argc, char** argv) {
-#if SUPERFX3_AUDIO_SD
     if (argc == 2) {
         std::ifstream input(argv[1], std::ios::binary);
         file.assign(std::istreambuf_iterator<char>(input), {});
@@ -152,12 +151,5 @@ int main(int argc, char** argv) {
     write(fx3_video::Command, fx3_video::Play); task();
     test_require(!acquired && get(fx3_video::Error) == static_cast<uint8_t>(Fx3VideoError::Unavailable),
                  "missing source did not fail safely");
-#else
-    (void)argc; (void)argv;
-    fx3_video_init({}, nullptr, nullptr, nullptr);
-    write(fx3_video::Command, fx3_video::Play);
-    test_require(get(fx3_video::Error) == static_cast<uint8_t>(Fx3VideoError::Unavailable),
-                 "Rev A attempted SD video");
-#endif
     std::puts("video_stream_tests: PASS");
 }

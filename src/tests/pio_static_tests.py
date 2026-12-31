@@ -44,7 +44,7 @@ def parse_programs(text: str) -> dict[str, list[str]]:
 
 def test_pin_map() -> None:
     expected = {
-        "SNES_PRES_N_PIN": 0,
+        "SNES_SD_CS_N_PIN": 0,
         "SNES_ROM_RD_N_PIN": 1, "SNES_ROM_WR_N_PIN": 2, "SNES_ROM_CE_N_PIN": 3,
         "SNES_ADDR_OE_N_PIN": 4, "SNES_CONTROL_OE_N_PIN": 5,
         "SNES_DATA_DIR_PIN": 6, "SNES_DATA_OE_N_PIN": 7,
@@ -56,7 +56,7 @@ def test_pin_map() -> None:
         "SNES_A4_PIN": 23, "SNES_A20_PIN": 24, "SNES_A3_PIN": 25,
         "SNES_A21_PIN": 26, "SNES_A2_PIN": 27, "SNES_A22_PIN": 28,
         "SNES_A1_PIN": 29, "SNES_A23_PIN": 30, "SNES_A0_PIN": 31,
-        "SNES_I_IRQ_N_PIN": 32, "SNES_I_CART_N_PIN": 33,
+        "SNES_PRES_PIN": 32, "SNES_I_CART_N_PIN": 33,
         "SNES_I_RD_N_PIN": 34, "SNES_I_WR_N_PIN": 35,
         "SNES_I_RESET_N_PIN": 36, "SNES_I_CLK_PIN": 37,
         "SNES_O_IRQ_N_PIN": 38, "SNES_O_RESET_N_PIN": 39,
@@ -66,9 +66,12 @@ def test_pin_map() -> None:
     }
     actual = {name: define(name) for name in expected}
     if actual != expected:
-        fail("production GPIO map does not match the routed Rev A board")
+        fail("production GPIO map does not match the routed production board")
     if len(set(actual.values())) != 48:
         fail("production GPIO map contains a duplicate pin")
+
+    if define("SNES_PRES_ACTIVE_LEVEL") != 1 or define("SNES_I_CONTROL_BASE") != 33 or define("SNES_I_CONTROL_COUNT") != 5:
+        fail("presence polarity or translated control pin group changed")
 
     controls = {
         "SNES_CONTROL_CONSOLE_IDLE": 0x07,
@@ -140,14 +143,19 @@ def test_input_strobes(programs: dict[str, list[str]]) -> None:
         "gpio_set_dir(SNES_I_WR_N_PIN, GPIO_OUT)",
         "gpio_put(SNES_I_RD_N_PIN",
         "gpio_put(SNES_I_WR_N_PIN",
+        "gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_OUT)",
+        "gpio_put(SNES_I_RESET_N_PIN",
     ]
     for token in forbidden:
         if token in bus:
             fail(f"translated console strobe is no longer input-only: {token}")
     required = [
         "gpio_set_dir_masked64(SNES_I_CONTROL_MASK, 0)",
-        "gpio_put(SNES_I_RESET_N_PIN, 0)",
-        "gpio_set_dir(SNES_I_RESET_N_PIN, GPIO_OUT)",
+        "gpio_put(SNES_O_RESET_N_PIN, 0)",
+        "gpio_put(SNES_O_RESET_N_PIN, 1)",
+        "gpio_pull_down(SNES_PRES_PIN)",
+        "gpio_put(SNES_SD_CS_N_PIN, 1)",
+        "gpio_set_dir(SNES_SD_CS_N_PIN, GPIO_OUT)",
         "snes_local_control(SNES_CONTROL_STANDALONE)",
         "snes_local_control(SNES_CONTROL_ROM_READ)",
     ]
@@ -219,6 +227,10 @@ def test_cmake() -> None:
         "pico_generate_pio_header(",
         "${CMAKE_CURRENT_LIST_DIR}/src/platform/rp2350/snes_bus.pio",
         "tinyusb_device",
+        "PARAM_ASSERTIONS_ENABLED_HARDWARE_PIO=0",
+        "PICO_NO_RAM_VECTOR_TABLE=0",
+        "check_qspi_sd_sram.py",
+        "-fno-jump-tables;-fno-tree-switch-conversion;-fno-lto",
         "src/usb/usb_rom_loader.cpp",
     ]
     for token in required:

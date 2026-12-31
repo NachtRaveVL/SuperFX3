@@ -12,7 +12,6 @@
 namespace {
 std::atomic<uint8_t> g_asset_low {0}, g_asset_high {0}, g_status {0}, g_error {0};
 std::atomic<bool> g_locked {false};
-#if SUPERFX3_AUDIO_SD
 enum class PageState : uint8_t { Free, Building, Ready, Active };
 struct Page {
     std::atomic<PageState> state {PageState::Free};
@@ -169,27 +168,19 @@ bool validate_frame() {
     return true;
 }
 }
-#else
-}
-#endif
 
 void fx3_video_init(const Fx3AudioSource& source, std::atomic<uint8_t>* ram,
                     bool (*acquire)(), void (*release_callback)()) {
     g_status.store(0, std::memory_order_relaxed);
     g_error.store(0, std::memory_order_relaxed);
-#if SUPERFX3_AUDIO_SD
     if (!g_initialized) { critical_section_init(&g_gate); g_initialized = true; }
     release();
     g_source = source; g_ram = ram; g_acquire = acquire; g_release = release_callback;
     g_command.store(0, std::memory_order_relaxed);
     g_reset.store(false, std::memory_order_relaxed);
-#else
-    (void)source; (void)ram; (void)acquire; (void)release_callback;
-#endif
 }
 
 void fx3_video_task() {
-#if SUPERFX3_AUDIO_SD
     if (g_reset.exchange(false, std::memory_order_acq_rel)) {
         g_command.store(0, std::memory_order_release); release();
     }
@@ -270,13 +261,10 @@ void fx3_video_task() {
         }
         g_status.store(static_cast<uint8_t>(Fx3VideoStatus::Eof), std::memory_order_release);
     }
-#endif
 }
 
 void __not_in_flash_func(fx3_video_request_reset)() {
-#if SUPERFX3_AUDIO_SD
     g_reset.store(true, std::memory_order_release);
-#endif
 }
 bool __not_in_flash_func(fx3_video_gsu_locked)() {
     return g_locked.load(std::memory_order_acquire);
@@ -292,7 +280,6 @@ uint8_t __not_in_flash_func(fx3_video_host_read)(uint16_t address) {
     if (offset == fx3_video::Status) return g_status.load(std::memory_order_acquire);
     if (offset == fx3_video::Error) return g_error.load(std::memory_order_acquire);
     if (offset == fx3_video::Version) return 1;
-#if SUPERFX3_AUDIO_SD
     if (offset == fx3_video::Command) {
         const uint32_t pending = g_command.load(std::memory_order_acquire);
         return pending ? static_cast<uint8_t>(pending - 1u) : 0xFF;
@@ -325,16 +312,12 @@ uint8_t __not_in_flash_func(fx3_video_host_read)(uint16_t address) {
     }
     critical_section_exit(&g_gate);
     return result;
-#else
-    return 0xFF;
-#endif
 }
 void __not_in_flash_func(fx3_video_host_write)(uint16_t address, uint8_t value) {
     const uint8_t offset = static_cast<uint8_t>(address - fx3_video::MMIO_BASE);
     if (offset == fx3_video::AssetIdLow) g_asset_low.store(value, std::memory_order_release);
     else if (offset == fx3_video::AssetIdHigh) g_asset_high.store(value, std::memory_order_release);
     else if (offset == fx3_video::Command) {
-#if SUPERFX3_AUDIO_SD
         uint32_t empty = 0;
         const uint32_t command = (static_cast<uint32_t>(value) + 1u) |
             (static_cast<uint32_t>(g_asset_low.load(std::memory_order_relaxed)) << 8) |
@@ -342,14 +325,7 @@ void __not_in_flash_func(fx3_video_host_write)(uint16_t address, uint8_t value) 
         if (value > fx3_video::Release ||
             !g_command.compare_exchange_strong(empty, command, std::memory_order_release))
             g_error.store(static_cast<uint8_t>(Fx3VideoError::Busy), std::memory_order_release);
-#else
-        if (value == fx3_video::Play) {
-            g_error.store(static_cast<uint8_t>(Fx3VideoError::Unavailable), std::memory_order_release);
-            g_status.store(static_cast<uint8_t>(Fx3VideoStatus::Error), std::memory_order_release);
-        } else g_status.store(0, std::memory_order_release);
-#endif
     }
-#if SUPERFX3_AUDIO_SD
     else if (offset == fx3_video::Page) {
         critical_section_enter_blocking(&g_gate);
         // A page claim replaces the previous ACTIVE only when the offered page matches.
@@ -360,5 +336,4 @@ void __not_in_flash_func(fx3_video_host_write)(uint16_t address, uint8_t value) 
         }
         critical_section_exit(&g_gate);
     }
-#endif
 }

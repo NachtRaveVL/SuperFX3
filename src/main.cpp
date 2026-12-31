@@ -32,6 +32,7 @@
 #include "pico/flash.h"
 #include "pico.h"
 #include "pico/stdlib.h"
+#include "pico/time.h"
 
 static constexpr uint32_t FX3_SYS_CLOCK_HZ = 150000000u; ///< Required RP2350B system clock for FX3.
 static constexpr uint32_t RAM_SIZE = 128u * 1024u; ///< Shared SRAM backing SuperFX banks $70-$71.
@@ -47,7 +48,21 @@ extern "C" const FxAotModule fx3_aot_module;
 
 static SuperFx fx;
 alignas(4) static std::atomic<uint8_t> g_ram[RAM_SIZE];
-static std::atomic<bool> g_core1_ready {false};
+enum class Core1Startup : uint8_t { Starting, Ready, Failed };
+static std::atomic<Core1Startup> g_core1_startup {Core1Startup::Starting};
+static std::atomic<bool> g_run_cores {false};
+
+// Fatal startup errors take the same read-only USB path. This is entered
+// only with the console bus isolated, before ROM uploads or guest execution.
+[[noreturn]] static void startup_failure(const char* stage, const char* reason) {
+    usb_rom_loader_set_startup_fault(stage, reason);
+    (void)usb_rom_loader_init();
+    while (true) {
+        usb_rom_loader_set_enabled(snes_bus_fault_usb_mode());
+        usb_rom_loader_task();
+        tight_loop_contents();
+    }
+}
 
 static Rp2350FxBackendContext g_fx_backend_context {
     nullptr, 0, RAM_SIZE,
@@ -57,14 +72,17 @@ static Rp2350FxBackendContext g_fx_backend_context {
 
 // Runs the SuperFX execution service continuously on RP2350 core 1.
 void __not_in_flash_func(core1_main)() {
-    if (!flash_safe_execute_core_init())
-        panic("Unable to initialize core-1 flash safety");
-    g_core1_ready.store(true, std::memory_order_release);
-#if SUPERFX3_AUDIO_SD
+    if (!flash_safe_execute_core_init()) {
+        g_core1_startup.store(Core1Startup::Failed, std::memory_order_release);
+        while (true)
+            tight_loop_contents();
+    }
+    g_core1_startup.store(Core1Startup::Ready, std::memory_order_release);
+    // Core 0 releases this gate only after startup completes successfully.
+    while (!g_run_cores.load(std::memory_order_acquire))
+        tight_loop_contents();
     uint8_t audio_service = 0;
-#endif
     while (true) {
-#if SUPERFX3_AUDIO_SD
         if (!audio_service++
 #if SUPERFX3_AOT
             || (fx.aot_enabled() && audio_service > 16)
@@ -78,7 +96,6 @@ void __not_in_flash_func(core1_main)() {
             fx_sync_core1_service();
             fx3_video_task();
         }
-#endif
         if (!fx_sync_core1_service())
             tight_loop_contents();
     }
@@ -89,13 +106,13 @@ int main() {
     // FX3 Technical Specifications v1.0 identifies the cartridge RP2350B as
     // running at 150 MHz. The PIO timing audit and FX3 throughput assumptions
     // are tied to that clock, so fail closed if the production clock setup drifts.
-    if (clock_get_hz(clk_sys) != FX3_SYS_CLOCK_HZ)
-        panic("FX3 requires clk_sys = 150 MHz");
-
     for (auto& byte : g_ram)
         std::atomic_init(&byte, static_cast<uint8_t>(0));
 
+    // Isolate all bus controls before checks that can enter the fault loader.
     snes_bus_init();
+    if (clock_get_hz(clk_sys) != FX3_SYS_CLOCK_HZ)
+        startup_failure("Clock", "FX3 requires clk_sys = 150 MHz");
     const ParallelRomBus parallel = parallel_rom_gpio_bus();
     const SnesRomInfo installed = snes_rom_installed_info({parallel.context, parallel.read});
     snes_pio_set_rom_map(installed.map, installed.ram_size);
@@ -103,8 +120,9 @@ int main() {
     // FX3 reads the game's FX-visible ROM mapping from the primary QSPI flash
     // through XIP. Parallel NOR holds the canonical game's SNES-visible mapping.
     if (!fx3_qspi_rom_init(g_fx_backend_context))
-        panic("FX3 firmware overlaps the reserved QSPI save partition");
+        startup_failure("QSPI layout", "FX3 firmware overlaps the reserved QSPI save partition");
     qspi_save_init(g_ram, snes_rom_has_persistent_ram(installed));
+    // The optional SD card is opened lazily by asset requests, never at boot.
     fx3_audio_init(fx3_audio_sd_source());
 
     FxBackend backend = fx_backend_create(&g_fx_backend_context);
@@ -117,18 +135,29 @@ int main() {
 #endif
     fx_sync_init(fx, backend);
     fx3_video_init(fx3_video_sd_source(), g_ram, fx_sync_video_acquire, fx_sync_video_release);
-    snes_bus_start(fx);
-
-    usb_rom_loader_init();
-    usb_rom_loader_set_enabled(snes_bus_usb_mode());
-
-    // Core 1 may write QSPI during SAVE_AND_STOP. Core 0 must participate in
-    // SDK lockout too; its ordinary bus-service path is not XIP-independent.
+    // Initialize USB disconnected, and start neither the cartridge bus nor
+    // normal programming until both cores participate in SDK flash lockout.
+    if (!usb_rom_loader_init())
+        startup_failure("USB", "Unable to initialize TinyUSB");
     if (!flash_safe_execute_core_init())
-        panic("Unable to initialize core-0 flash safety");
+        startup_failure("Core 0", "Unable to initialize flash safety");
     multicore_launch_core1(core1_main);
-    while (!g_core1_ready.load(std::memory_order_acquire))
+    const uint64_t core1_deadline = time_us_64() + 250000u;
+    while (true) {
+        const Core1Startup state = g_core1_startup.load(std::memory_order_acquire);
+        if (state == Core1Startup::Ready)
+            break;
+        if (state == Core1Startup::Failed)
+            startup_failure("Core 1", "Unable to initialize flash safety");
+        if (time_us_64() >= core1_deadline)
+            startup_failure("Core 1", "Startup acknowledgement timed out");
         tight_loop_contents();
+    }
+
+    if (const char* error = snes_bus_start(fx))
+        startup_failure("SNES bus", error);
+    g_run_cores.store(true, std::memory_order_release);
+    usb_rom_loader_set_enabled(snes_bus_usb_mode());
 
     while (true) { // core0 loop
         qspi_bus_core0_service();

@@ -23,6 +23,21 @@ constexpr uint8_t DQ7 = 0x80;
 constexpr uint8_t DQ5 = 0x20;
 }
 
+const char* parallel_rom_probe_message(ParallelRomProbeStatus status) {
+    switch (status) {
+    case ParallelRomProbeStatus::NotProbed: return "NOR has not been probed";
+    case ParallelRomProbeStatus::NoCfiSignature: return "No valid CFI QRY signature";
+    case ParallelRomProbeStatus::UnsupportedCommandSet: return "Unsupported CFI command set";
+    case ParallelRomProbeStatus::UnsupportedCapacity: return "Unsupported NOR capacity";
+    case ParallelRomProbeStatus::InvalidRegionCount: return "Invalid/unsupported CFI erase-region count";
+    case ParallelRomProbeStatus::UnsupportedSectorSize: return "Unsupported CFI erase-sector size";
+    case ParallelRomProbeStatus::InconsistentGeometry: return "CFI erase regions do not match capacity";
+    case ParallelRomProbeStatus::UnalignedGeometry: return "CFI erase-sector alignment unsupported";
+    case ParallelRomProbeStatus::Ready: return "CFI geometry valid";
+    }
+    return "Unknown NOR probe status";
+}
+
 ParallelRomProgrammer::ParallelRomProgrammer(const ParallelRomBus& bus) : bus_(bus) {}
 
 void ParallelRomProgrammer::command(uint32_t address, uint8_t data) const {
@@ -51,30 +66,115 @@ ParallelRomId ParallelRomProgrammer::read_id() const {
 
 bool ParallelRomProgrammer::probe() {
     capacity_ = 0;
-    command(0xAAu, CMD_CFI_QUERY);
-    const bool query = bus_.read(bus_.context, 0x20u) == 'Q' &&
-                       bus_.read(bus_.context, 0x22u) == 'R' &&
-                       bus_.read(bus_.context, 0x24u) == 'Y';
-    const uint16_t command_set = static_cast<uint16_t>(bus_.read(bus_.context, 0x26u)) |
-        (static_cast<uint16_t>(bus_.read(bus_.context, 0x28u)) << 8);
-    const uint8_t size_power = bus_.read(bus_.context, 0x4Eu);
-    const uint8_t regions = bus_.read(bus_.context, 0x58u);
-    const uint16_t sector_count_minus_one =
-        static_cast<uint16_t>(bus_.read(bus_.context, 0x5Au)) |
-        (static_cast<uint16_t>(bus_.read(bus_.context, 0x5Cu)) << 8);
-    const uint16_t sector_size_units =
-        static_cast<uint16_t>(bus_.read(bus_.context, 0x5Eu)) |
-        (static_cast<uint16_t>(bus_.read(bus_.context, 0x60u)) << 8);
+    region_count_ = 0;
+    probe_info_ = {};
     reset();
+    command(0xAAu, CMD_CFI_QUERY);
 
-    if (!query || command_set != 2u || size_power < 20u || size_power > 24u ||
-        regions != 1u || sector_size_units * 256u != SECTOR_SIZE)
+    // CFI offsets are word addresses; this board operates in x8 mode.
+    const auto read8 = [this](uint32_t offset) {
+        return bus_.read(bus_.context, offset * 2u);
+    };
+    const auto read16 = [&read8](uint32_t offset) {
+        const uint16_t lo = read8(offset);
+        return static_cast<uint16_t>(lo | (static_cast<uint16_t>(read8(offset + 1u)) << 8));
+    };
+    const auto reject = [this](ParallelRomProbeStatus status) {
+        probe_info_.status = status;
+        reset();
         return false;
+    };
+
+    for (uint32_t i = 0; i < 3; ++i)
+        probe_info_.signature[i] = read8(0x10u + i);
+    if (probe_info_.signature[0] != 'Q' || probe_info_.signature[1] != 'R' ||
+        probe_info_.signature[2] != 'Y')
+        return reject(ParallelRomProbeStatus::NoCfiSignature);
+    const uint16_t command_set = probe_info_.command_set = read16(0x13u);
+    const uint8_t size_power = probe_info_.capacity_power = read8(0x27u);
+    const uint8_t count = probe_info_.region_count = read8(0x2Cu);
+    if (command_set != 2u)
+        return reject(ParallelRomProbeStatus::UnsupportedCommandSet);
+    if (size_power < 20u || size_power > 24u)
+        return reject(ParallelRomProbeStatus::UnsupportedCapacity);
+    if (!count || count > MAX_ERASE_REGIONS)
+        return reject(ParallelRomProbeStatus::InvalidRegionCount);
+
     const uint32_t capacity = 1u << size_power;
-    if ((static_cast<uint32_t>(sector_count_minus_one) + 1u) * SECTOR_SIZE != capacity)
-        return false;
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t offset = 0x2Du + 4u * i;
+        const uint32_t sectors = static_cast<uint32_t>(read16(offset)) + 1u;
+        const uint32_t size = static_cast<uint32_t>(read16(offset + 2u)) * 256u;
+        probe_info_.region = static_cast<uint8_t>(i);
+        probe_info_.sector_size = size;
+        probe_info_.sector_count = sectors;
+
+        // Cache and mapped-ROM representatives operate on 4 KiB pages. Never
+        // accept geometry that would require an oversized cache or partial page.
+        if (size < MIN_SECTOR_SIZE || size > MAX_SECTOR_SIZE ||
+            (size & (size - 1u)))
+            return reject(ParallelRomProbeStatus::UnsupportedSectorSize);
+        if (sectors > (capacity - total) / size)
+            return reject(ParallelRomProbeStatus::InconsistentGeometry);
+        regions_[i] = {0u, size, sectors};
+        total += sectors * size;
+    }
+    if (total != capacity)
+        return reject(ParallelRomProbeStatus::InconsistentGeometry);
+
+    // AMD/Spansion boot-block parts can report identical small-first CFI
+    // descriptors for top and bottom boot variants (e.g. S29GL064S 03/04).
+    // Resolve this ambiguity using the primary vendor boot-location flag.
+    if (count == 2u && regions_[0].size != regions_[1].size) {
+        const uint16_t primary = read16(0x15u);
+        if (primary && primary != 0xFFFFu &&
+            read8(primary) == 'P' && read8(primary + 1u) == 'R' &&
+            read8(primary + 2u) == 'I') {
+            const uint8_t boot = read8(primary + 0x0Fu);
+            if ((boot == 3u && regions_[0].size < regions_[1].size) ||
+                (boot == 2u && regions_[0].size > regions_[1].size)) {
+                const EraseRegion first = regions_[0];
+                regions_[0] = regions_[1];
+                regions_[1] = first;
+            }
+        }
+    }
+
+    // All sectors must be naturally aligned so the mapping install's half-
+    // capacity and 4 MiB phase boundaries cannot split an erase sector.
+    uint32_t base = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& region = regions_[i];
+        if (base & (region.size - 1u)) {
+            probe_info_.region = static_cast<uint8_t>(i);
+            probe_info_.sector_size = region.size;
+            probe_info_.sector_count = region.count;
+            return reject(ParallelRomProbeStatus::UnalignedGeometry);
+        }
+        region.base = base;
+        base += region.count * region.size;
+    }
+
+    reset();
     capacity_ = capacity;
+    region_count_ = count;
+    probe_info_.status = ParallelRomProbeStatus::Ready;
     return true;
+}
+
+bool ParallelRomProgrammer::sector_at(uint32_t address, ParallelRomSector& sector) const {
+    if (address >= capacity_)
+        return false;
+    for (uint32_t i = 0; i < region_count_; ++i) {
+        const auto& region = regions_[i];
+        if (address >= region.base && address - region.base < region.count * region.size) {
+            sector = {region.base + ((address - region.base) & ~(region.size - 1u)),
+                      region.size};
+            return true;
+        }
+    }
+    return false;
 }
 
 bool ParallelRomProgrammer::wait_ready(uint32_t address, uint8_t expected,
@@ -112,9 +212,10 @@ bool ParallelRomProgrammer::erase_chip(uint64_t timeout_us) const {
 }
 
 bool ParallelRomProgrammer::erase_sector(uint32_t address, uint64_t timeout_us) const {
-    if (!capacity_ || address >= capacity_)
+    ParallelRomSector sector{};
+    if (!sector_at(address, sector))
         return false;
-    address &= ~(SECTOR_SIZE - 1u);
+    address = sector.base;
     command(UNLOCK_AAA, 0xAA);
     command(UNLOCK_555, 0x55);
     command(UNLOCK_AAA, CMD_ERASE_SETUP);

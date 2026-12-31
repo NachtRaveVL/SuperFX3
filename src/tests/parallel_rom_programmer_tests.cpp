@@ -42,7 +42,7 @@ static ParallelRomProgrammer programmer(FakeRom& rom) {
 
 static void probe(ParallelRomProgrammer& flash, FakeRom& rom, uint8_t size_power) {
     const uint16_t sectors = static_cast<uint16_t>((1u << size_power) /
-        ParallelRomProgrammer::SECTOR_SIZE);
+        ParallelRomProgrammer::MAX_SECTOR_SIZE);
     rom.reads = {'Q', 'R', 'Y', 2, 0, size_power, 1,
                  static_cast<uint8_t>(sectors - 1u),
                  static_cast<uint8_t>((sectors - 1u) >> 8), 0, 2};
@@ -107,6 +107,87 @@ static void test_dq5_failure_resets_device() {
                  "failed operation did not reset the flash read array");
 }
 
+static void require_sector(const ParallelRomProgrammer& flash, uint32_t address,
+                           uint32_t base, uint32_t size) {
+    ParallelRomSector sector{};
+    test_require(flash.sector_at(address, sector) && sector.base == base && sector.size == size,
+                 "CFI physical sector lookup failed");
+}
+
+static void test_mixed_geometry() {
+    for (uint8_t boot : {uint8_t{2}, uint8_t{3}}) {
+        FakeRom rom;
+        auto flash = programmer(rom);
+        // S29GL064S model 04 (bottom) and 03 (top) report the same descriptors.
+        rom.reads = {'Q','R','Y',2,0,23,2,
+                     7,0,0x20,0, 126,0,0,1,
+                     0x40,0,'P','R','I',boot};
+        test_require(flash.probe() && flash.capacity() == 0x800000u,
+                     "S29GL064S mixed-sector geometry rejected");
+        require_writes(rom, {{0,0xF0}, {0xAA,0x98}, {0,0xF0}},
+                       "CFI probe performed unexpected/destructive commands");
+        rom.writes.clear();
+        if (boot == 2u) {
+            require_sector(flash, 0, 0, 0x2000u);
+            require_sector(flash, 0xFFFFu, 0xE000u, 0x2000u);
+            require_sector(flash, 0x10000u, 0x10000u, 0x10000u);
+            require_sector(flash, 0x7FFFFFu, 0x7F0000u, 0x10000u);
+        } else {
+            require_sector(flash, 0, 0, 0x10000u);
+            require_sector(flash, 0x7EFFFFu, 0x7E0000u, 0x10000u);
+            require_sector(flash, 0x7F0000u, 0x7F0000u, 0x2000u);
+            require_sector(flash, 0x7FFFFFu, 0x7FE000u, 0x2000u);
+        }
+        const uint32_t address = boot == 2 ? 0xDFFFu : 0x7FDFFFu;
+        const uint32_t base = boot == 2 ? 0xC000u : 0x7FC000u;
+        rom.reads = {0xFF};
+        test_require(flash.erase_sector(address), "mixed-sector erase failed");
+        require_writes(rom, {{0xAAA,0xAA},{0x555,0x55},{0xAAA,0x80},
+                             {0xAAA,0xAA},{0x555,0x55},{base,0x30}},
+                       "mixed-sector erase did not target actual sector base");
+        ParallelRomSector invalid{};
+        test_require(!flash.sector_at(0x800000u, invalid) &&
+                     !flash.erase_sector(0x800000u), "out-of-range physical sector accepted");
+    }
+}
+
+static void test_variable_uniform_and_invalid_geometry() {
+    FakeRom rom;
+    auto flash = programmer(rom);
+    for (uint32_t size : {4096u, 8192u, 32768u, 65536u, 131072u}) {
+        const uint32_t count = 0x100000u / size - 1u;
+        const uint32_t units = size / 256u;
+        rom.reads = {'Q','R','Y',2,0,20,1,
+                     static_cast<uint8_t>(count),static_cast<uint8_t>(count >> 8),
+                     static_cast<uint8_t>(units),static_cast<uint8_t>(units >> 8)};
+        test_require(flash.probe(), "valid variable uniform geometry rejected");
+        require_sector(flash, 0xFFFFFu, 0x100000u - size, size);
+    }
+    rom.reads = {0xFF,0x00,0x55};
+    rom.writes.clear();
+    test_require(!flash.probe() && !flash.capacity() &&
+                 flash.probe_info().status == ParallelRomProbeStatus::NoCfiSignature &&
+                 flash.probe_info().signature[1] == 0x00,
+                 "missing signature was not captured");
+    require_writes(rom, {{0,0xF0},{0xAA,0x98},{0,0xF0}},
+                   "failed probe erased/programmed NOR");
+    ParallelRomSector sector{};
+    test_require(!flash.sector_at(0,sector) && !flash.erase_sector(0) &&
+                 !flash.program_byte(0,0), "stale geometry remained after failed re-probe");
+    rom.reads = {'Q','R','Y',2,0,20,1,3,0,0,4}; // 256 KiB cache overflow.
+    test_require(!flash.probe() && flash.probe_info().status ==
+                 ParallelRomProbeStatus::UnsupportedSectorSize, "oversized sector accepted");
+    rom.reads = {'Q','R','Y',2,0,20,1,0,0,0,1}; // Region sizes do not sum.
+    test_require(!flash.probe() && flash.probe_info().status ==
+                 ParallelRomProbeStatus::InconsistentGeometry, "bad region total accepted");
+    rom.reads = {'Q','R','Y',2,0,20,0};
+    test_require(!flash.probe() && flash.probe_info().status ==
+                 ParallelRomProbeStatus::InvalidRegionCount, "zero regions accepted");
+    rom.reads = {'Q','R','Y',2,0,20,255};
+    test_require(!flash.probe() && flash.probe_info().status ==
+                 ParallelRomProbeStatus::InvalidRegionCount, "oversized region table accepted");
+}
+
 static void test_supported_capacities() {
     for (uint8_t power = 20; power <= 24; ++power) {
         FakeRom rom;
@@ -126,6 +207,8 @@ int main() {
     test_chip_erase_sequence();
     test_dq5_failure_resets_device();
     test_supported_capacities();
+    test_mixed_geometry();
+    test_variable_uniform_and_invalid_geometry();
     std::puts("parallel_rom_programmer_tests: PASS");
     return 0;
 }

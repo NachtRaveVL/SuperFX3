@@ -21,7 +21,7 @@ int main() {
     sdk_flash::bytes.fill(0xFF);
     sdk_flash::check_mutation = check_mutation;
     sdk_test::reset_hardware();
-    sdk_test::set_gpio_level(SNES_PRES_N_PIN, false);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
     sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, true);
     qspi_save_init(ram);
     ram[42].store(0xA5);
@@ -51,7 +51,7 @@ int main() {
 
     ram[100].store(0x33);
     usb = true;
-    sdk_test::set_gpio_level(SNES_PRES_N_PIN, true);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
     qspi_save_task();
     test_require(qspi_save_last_ok() && sdk_flash::programs == 6,
                  "USB-powered console disconnect did not save");

@@ -13,7 +13,6 @@
 #include <cstring>
 #include "pico/stdlib.h"
 
-#if SUPERFX3_AUDIO_SD
 namespace {
 uint8_t g_sector[514] {};
 uint32_t g_cached_sector = UINT32_MAX;
@@ -226,10 +225,8 @@ bool find_entry(uint32_t cluster, bool fixed_root, const char* name, bool direct
     return false;
 }
 }
-#endif
 
 bool sd_audio_mount() {
-#if SUPERFX3_AUDIO_SD
     if (g_mounted && g_open[1]) return true;
     g_mounted = g_open[0] = g_open[1] = false;
     g_cached_sector = UINT32_MAX;
@@ -257,13 +254,9 @@ bool sd_audio_mount() {
     }
     g_mounted = true;
     return true;
-#else
-    return false;
-#endif
 }
 
 static bool open_file(const char* path, uint8_t slot) {
-#if SUPERFX3_AUDIO_SD
     bool& g_open = ::g_open[slot];
     File& g_file = g_files[slot];
     g_open = false;
@@ -287,14 +280,9 @@ static bool open_file(const char* path, uint8_t slot) {
     g_file = {cluster, size, 0, 0, cluster, 1, 0};
     g_open = true;
     return true;
-#else
-    (void)path; (void)slot;
-    return false;
-#endif
 }
 
 static int32_t read_file(uint8_t* data, uint32_t size, uint8_t slot) {
-#if SUPERFX3_AUDIO_SD
     bool& g_open = ::g_open[slot];
     File& g_file = g_files[slot];
     if (!g_mounted || !g_open || !data || !size || size > 4096u) return -1;
@@ -336,32 +324,22 @@ static int32_t read_file(uint8_t* data, uint32_t size, uint8_t slot) {
         g_file.cluster_position += count;
     }
     return static_cast<int32_t>(copied);
-#else
-    (void)data; (void)size; (void)slot;
-    return -1;
-#endif
 }
 
 void sd_audio_close() {
-#if SUPERFX3_AUDIO_SD
     g_open[0] = false;
     g_cached_sector = UINT32_MAX;
-#endif
 }
 
 bool sd_audio_open(const char* path) { return open_file(path, 0); }
 int32_t sd_audio_read(uint8_t* data, uint32_t size) { return read_file(data, size, 0); }
 bool sd_video_open(const char* path) { return open_file(path, 1); }
 bool sd_video_mount() {
-#if SUPERFX3_AUDIO_SD
     if (g_mounted && (g_open[0] || g_open[1])) return true;
-#endif
     return sd_audio_mount();
 }
 int32_t sd_video_read(uint8_t* data, uint32_t size) { return read_file(data, size, 1); }
 void sd_video_close() {
-#if SUPERFX3_AUDIO_SD
     g_open[1] = false;
     g_cached_sector = UINT32_MAX;
-#endif
 }

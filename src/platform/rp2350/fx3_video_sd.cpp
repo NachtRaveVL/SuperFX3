@@ -8,7 +8,6 @@
 #include "fx3_video_sd.h"
 #include "sd_audio_source.h"
 
-#if SUPERFX3_AUDIO_SD
 namespace {
 bool open(void*, uint16_t asset_id) {
     static constexpr char HEX[] = "0123456789ABCDEF";
@@ -20,12 +19,7 @@ bool open(void*, uint16_t asset_id) {
 int32_t read(void*, uint8_t* data, uint32_t size) { return sd_video_read(data, size); }
 void close(void*) { sd_video_close(); }
 }
-#endif
 
 Fx3AudioSource fx3_video_sd_source() {
-#if SUPERFX3_AUDIO_SD
     return {nullptr, open, read, close};
-#else
-    return {};
-#endif
 }

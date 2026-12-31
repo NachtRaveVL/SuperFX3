@@ -11,10 +11,22 @@ static bool qspi_usb = true;
 bool snes_bus_usb_mode() { return qspi_usb; }
 
 struct Nor {
-    explicit Nor(uint32_t capacity = ParallelRomProgrammer::MAX_CAPACITY)
-        : bytes(capacity, 0xFF), capacity(capacity) {}
+    struct Region { uint32_t size, count; };
+    explicit Nor(uint32_t capacity = ParallelRomProgrammer::MAX_CAPACITY, uint8_t boot = 0)
+        : bytes(capacity, 0xFF), capacity(capacity), boot(boot) {
+        if (boot) {
+            test_require(capacity == 0x800000u, "S29GL064S test capacity");
+            regions = boot == 2u ? std::vector<Region>{{0x2000u,8},{0x10000u,127}} :
+                                   std::vector<Region>{{0x10000u,127},{0x2000u,8}};
+        } else {
+            regions = {{0x20000u, capacity / 0x20000u}};
+        }
+    }
     std::vector<uint8_t> bytes;
     uint32_t capacity;
+    uint8_t boot;
+    std::vector<Region> regions;
+    std::vector<uint32_t> erases;
     unsigned state = 0;
     bool id = false, cfi = false, active = true, busy = false;
     bool fail_final_program = false;
@@ -32,12 +44,19 @@ struct Nor {
                 for (uint32_t size = n.capacity; size > 1u; size >>= 1) ++power;
                 return power;
             }
-            if (a == 0x58) return 1;
-            if (a == 0x5A) return static_cast<uint8_t>(n.capacity /
-                ParallelRomProgrammer::SECTOR_SIZE - 1u);
-            if (a == 0x5C) return static_cast<uint8_t>((n.capacity /
-                ParallelRomProgrammer::SECTOR_SIZE - 1u) >> 8);
-            if (a == 0x60) return 2;
+            if (a == 0x58) return static_cast<uint8_t>(n.regions.size());
+            if (a == 0x2A) return 0x40;
+            if (a == 0x80) return 'P';
+            if (a == 0x82) return 'R';
+            if (a == 0x84) return 'I';
+            if (a == 0x9E) return n.boot;
+            if (a >= 0x5A && a < 0x5A + n.regions.size() * 8u && !(a & 1u)) {
+                const uint32_t index = (a - 0x5Au) / 8u;
+                const Region& r = n.regions[n.boot == 3u ? n.regions.size() - 1u - index : index];
+                const uint32_t field = ((a - 0x5Au) / 2u) % 4u;
+                const uint32_t value = field < 2u ? r.count - 1u : r.size / 256u;
+                return static_cast<uint8_t>(value >> ((field & 1u) * 8u));
+            }
             return 0;
         }
         if (n.id) return a == 0 ? 0x9D : a == 2 ? 0x7E : a == 0x1C ? 0x21 : 0x01;
@@ -66,8 +85,20 @@ struct Nor {
         else if (n.state == 5 && a == 0x555 && b == 0x55) n.state = 6;
         else if (n.state == 6 && b == 0x30) {
             test_require(n.busy && n.active, "NOR erase without ownership");
-            const uint32_t base = a & ~(ParallelRomProgrammer::SECTOR_SIZE - 1u);
-            std::fill_n(n.bytes.begin() + base, ParallelRomProgrammer::SECTOR_SIZE, 0xFF);
+            uint32_t base = 0;
+            bool found = false;
+            for (const Region& r : n.regions) {
+                if (a >= base && a - base < r.size * r.count) {
+                    const uint32_t sector = base + (a - base) / r.size * r.size;
+                    test_require(a == sector, "NOR erase command sent to wrong sector base");
+                    std::fill_n(n.bytes.begin() + sector, r.size, 0xFF);
+                    n.erases.push_back(sector);
+                    found = true;
+                    break;
+                }
+                base += r.size * r.count;
+            }
+            test_require(found, "NOR erase address outside geometry");
             n.state = 0;
         } else test_require(false, "invalid NOR command sequence");
     }
@@ -82,8 +113,9 @@ struct Nor {
     SnesRomInstallHooks hooks() { return {this, usb, irq, service}; }
 };
 
-static void small_fragmented_rom(uint32_t capacity = ParallelRomProgrammer::MAX_CAPACITY) {
-    Nor nor(capacity);
+static void small_fragmented_rom(uint32_t capacity = ParallelRomProgrammer::MAX_CAPACITY,
+                                 uint8_t boot = 0) {
+    Nor nor(capacity, boot);
     SnesRomInstaller installer(nor.bus(), nor.hooks());
     std::vector<uint8_t> file(32768u + 512u, 0xFF);
     std::fill_n(file.begin(), 512, 0xCA);
@@ -118,8 +150,8 @@ static void small_fragmented_rom(uint32_t capacity = ParallelRomProgrammer::MAX_
                      "installed descriptor missing");
 }
 
-static void raw_full_capacity(uint32_t capacity) {
-    Nor nor(capacity);
+static void raw_full_capacity(uint32_t capacity, uint8_t boot = 0) {
+    Nor nor(capacity, boot);
     SnesRomInstaller installer(nor.bus(), nor.hooks());
     test_require(installer.begin(UsbRomFileType::Raw), "raw begin failed");
     std::array<uint8_t, 4096> page{};
@@ -140,6 +172,28 @@ static void raw_full_capacity(uint32_t capacity) {
                          nor.bytes[i * 4096u + 1u] == static_cast<uint8_t>(i >> 8),
                      "full raw image lost data");
     test_require(!nor.busy, "raw completion left IRQ asserted");
+}
+
+static void mixed_sector_cache() {
+    Nor nor(0x800000u, 2);
+    std::fill(nor.bytes.begin(), nor.bytes.end(), 0xA5);
+    SnesRomInstaller installer(nor.bus(), nor.hooks());
+    test_require(installer.begin(UsbRomFileType::Raw), "mixed-sector cache setup failed");
+    const uint8_t first = 0x12, second = 0x34, third = 0x56;
+    test_require(installer.stage(0x1FFFu, &first, 1) && installer.flush(),
+                 "first 8 KiB sector failed");
+    test_require(nor.bytes[0x2000u] == 0xA5u && nor.erases.back() == 0,
+                 "small sector erased its neighbor");
+    test_require(installer.stage(0x2000u, &second, 1) && installer.flush() &&
+                 installer.stage(0x10000u, &third, 1) && installer.flush(),
+                 "mixed boot/main sectors failed");
+    test_require(installer.stage(0x1FFFu, &third, 1) && installer.flush(),
+                 "zero-to-one rewrite of small sector failed");
+    test_require(nor.bytes[0x1FFFu] == third && nor.bytes[0x2000u] == second &&
+                 nor.bytes[0x10000u] == third && nor.bytes[0x20000u] == 0xA5 &&
+                 installer.read(0x1FFFu) == third && installer.read(0x2000u) == second,
+                 "mixed-sector staging lost or corrupted adjacent data");
+    installer.abort();
 }
 
 static void cancellation() {
@@ -165,8 +219,8 @@ static void cancellation() {
 
 static void fx3_install(bool dump, uint32_t size = 0x400000u, unsigned failure = 0,
                         uint32_t capacity = ParallelRomProgrammer::MAX_CAPACITY,
-                        bool copier_header = false) {
-    Nor nor(capacity);
+                        bool copier_header = false, uint8_t boot = 0) {
+    Nor nor(capacity, boot);
     auto hooks = nor.hooks();
     hooks.program_fx = qspi_rom_program;
     SnesRomInstaller installer(nor.bus(), hooks);
@@ -264,9 +318,13 @@ static void fx3_program_failures() {
 int main() {
     small_fragmented_rom();
     small_fragmented_rom(ParallelRomProgrammer::MIN_CAPACITY);
+    small_fragmented_rom(0x800000u, 2);
+    small_fragmented_rom(0x800000u, 3);
+    mixed_sector_cache();
     for (uint32_t capacity = ParallelRomProgrammer::MIN_CAPACITY;
          capacity <= ParallelRomProgrammer::MAX_CAPACITY; capacity <<= 1)
         raw_full_capacity(capacity);
+    raw_full_capacity(0x800000u, 2);
     cancellation();
     test_require(!sdk_flash::erases && !sdk_flash::programs, "ordinary/raw upload wrote QSPI");
     fx3_install(false);
@@ -275,6 +333,8 @@ int main() {
     fx3_install(true);
     fx3_install(false, 0x400000u, 0, 8u * 1024u * 1024u);
     fx3_install(true, 0x400000u, 0, 8u * 1024u * 1024u, true);
+    fx3_install(false, 0x400000u, 0, 0x800000u, false, 2);
+    fx3_install(true, 0x400000u, 0, 0x800000u, true, 3);
     fx3_install(false, 0x200000u, 1);
     fx3_install(false, 0x200000u, 2);
     fx3_program_failures();

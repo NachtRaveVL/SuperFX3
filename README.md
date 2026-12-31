@@ -87,22 +87,22 @@ The production routed map is implemented by the board definition, explicit bit p
 
 Signal | RP2350B GPIO | Description
 --- | --- | ---
-`/SNES_PRES` (Rev A/deprecated), `/SD_CS` (Rev B) | GPIO0 | Rev-A active-low presence; Rev-B SD chip-select
+`/SD_CS` | GPIO0 | Active-low SD chip select
 `/RD`, `/WR`, `/ROM_CE` | GPIO1-GPIO3 | RP2350 outputs to the single parallel ROM
 `/A_OE`, `/C_OE`, `D_DIR`, `/D_OE` | GPIO4-GPIO7 | Address, control, and data translator/transceiver controls
 `I_A0-I_A23` | GPIO8-GPIO31 | Routed address inputs; physical order is explicitly packed/unpacked
-`/I_IRQ` (Rev A/deprecated), `SNES_PRES` (Rev B) | GPIO32 | Rev-A IRQ input; Rev-B active-high presence
+`SNES_PRES` | GPIO32 | Active-high console presence
 `/I_CART`, `/I_RD`, `/I_WR`, `/I_RST`, `I_CLK` | GPIO33-GPIO37 | Translated console inputs
 `/O_IRQ`, `/O_RST` | GPIO38-GPIO39 | Cartridge outputs through the open-drain buffer path
 `I_D0-I_D7` | GPIO40-GPIO47 | Routed data bus; physical order is explicitly packed/unpacked
 
-`/I_RD` and `/I_WR` are input-only observations of console cycles. GPIO1 `/RD` and GPIO2 `/WR` are the outputs that actually strobe the ROM. When `/C_OE` is disabled, Rev A locally drives `/I_RST` so the RP2350-side reset net never floats, then releases it before re-enabling `/C_OE`. Rev B keeps `/I_RST` input-only and drives `/O_RST` for local reset. `/O_IRQ` remains on both revisions.
+`/I_RD` and `/I_WR` are input-only observations of console cycles. GPIO1 `/RD` and GPIO2 `/WR` are the outputs that actually strobe the ROM. When `/C_OE` is disabled, `/I_RST` remains input-only and `/O_RST` drives local reset. `/O_IRQ` handles cartridge IRQ output.
 
-Presence selects the operating mode: Rev A detects a console with GPIO0 low; Rev B detects it with GPIO32 high. Without a console, USB programming mode stops every SNES PIO watcher, disables `/A_OE`, `/C_OE`, and `/D_OE`, uses the board's local reset output, and mounts the TinyUSB mass-storage ROM loader.
+Presence selects the operating mode: GPIO32 high indicates a powered console. Without a console, USB programming mode stops every SNES PIO watcher, disables `/A_OE`, `/C_OE`, and `/D_OE`, uses the board's local reset output, and mounts the TinyUSB mass-storage ROM loader.
 
 ## SD Card A/V Layer
 
-Rev B adds SD card support for audio/video. Build with `-DSUPERFX3_BOARD_REVISION=B`. GPIO0 is SD CS; GPIO32 is active-high SNES_PRES.
+SD card support for audio/video is standard; an inserted, readable SD card is only required when requesting SD assets. GPIO0 is SD CS; GPIO32 is active-high SNES_PRES.
 
 SD is read-only: SDSC/SDHC/SDXC, FAT16/FAT32, direct volume or MBR partition, hexadecimal 8.3 filenames. Missing or unsupported media reports an error without crashing the GSU.
 
@@ -123,7 +123,7 @@ python3 src/tools/make_fx3_video.py intro.mp4 --output sd --asset-id 0001
 
 Copy the generated `video/0001.fmv` and `audio/0001.brr` to SD. Default: 6 fps, 3584 DMA bytes/VBlank. Compact frames can use `--fps 20`; oversized frames are rejected. PAL: `--refresh 50 --fps 5`. `--silent` uses VBlank timing.
 
-SD, saves and installation share QSPI ownership. SD exchanges use SRAM bus service with PIO interrupts active and GSU writes deferred. Rev B adds approximately 37 KiB of audio buffers.
+SD, saves and installation share QSPI ownership. SD exchanges use SRAM bus service with PIO interrupts active and GSU writes deferred. Audio buffers use approximately 37 KiB of SRAM.
 
 Addresses are mirrored in banks `$00-$3F/$80-$BF`. Access is from the SNES CPU.
 All registers use byte accesses; multibyte values are little-endian.
@@ -307,7 +307,7 @@ Currently this feature has not yet been completed. It is slated for future devel
 
 ## USB drag-and-drop programming
 
-With the cartridge powered only by USB (presence inactive), the firmware exposes a FAT12/FAT16 drive named `SUPERFX3`. Copy one LoROM, HiROM, ExLoROM, ExHiROM, or FX3 `.sfc`/`.smc` source image that fits the installed device, or a ready-to-flash `.rom`/`.bin` image exactly matching its physical capacity. Then **safely eject the drive, keeping USB power connected until `/O_IRQ` is released**. Eject finalizes the FAT chain and starts installation; an ordinary cache flush or temporary file size does not. The loader reads CFI geometry, accepts uniform 128 KiB-sector devices from 8 through 128 Mbit, constructs the direct cartridge-bus image, and programs/verifies the complete detected capacity. A safe eject is not yet confirmation that NOR programming has finished.
+In normal USB loader mode (presence inactive), the firmware exposes a FAT12/FAT16 drive named `SUPERFX3`. Copy one LoROM, HiROM, ExLoROM, ExHiROM, or FX3 `.sfc`/`.smc` source image that fits the installed device, or a ready-to-flash `.rom`/`.bin` image exactly matching its physical capacity. Then **safely eject the drive, keeping USB power connected until `/O_IRQ` is released**. Eject finalizes the FAT chain and starts installation; an ordinary cache flush or temporary file size does not. The loader issues one bounded CFI query on entry to standalone mode, discovers the NOR capacity and physical erase regions, constructs the direct cartridge-bus image, and programs/verifies the complete detected capacity. Supported devices have the AMD/JEDEC byte-mode command set, 8–128 Mbit capacity, and naturally aligned power-of-two sectors from 4 KiB to 128 KiB (up to eight erase regions). This includes uniform 64/128 KiB sectors and mixed 8/64 KiB boot-sector devices such as S29GL064S model 03/04. Larger sectors or geometry incompatible with the 4 KiB page/128 KiB SRAM cache are rejected rather than guessed. A safe eject is not yet confirmation that NOR programming has finished.
 
 USB also accepts canonical FX3 `.sfc`/`.smc` files and validated production dumps, including the optional 256-byte erased trailer. FX3 installation programs/verifies the full 3 MiB FX-visible window in QSPI at `0x100000`, then the parallel image, and commits the descriptor last. SDK flash lockout parks Core 1 and disables local interrupts during each QSPI sector write. Firmware and saves remain untouched. Ordinary ROM and raw-image uploads still change only parallel NOR. Interrupting a two-device installation can leave a mismatched pair; re-upload the ROM to recover.
 
@@ -315,7 +315,7 @@ Data sectors are retained by physical cluster even when they precede directory o
 
 A 512-byte copier header is selected only when the shifted SNES header validates better than the unshifted candidate. Detection checks checksum/complement, map mode, reset vector, title plausibility, and FX3 type/size where applicable. The filename extension and size remainder alone never cause a shift. Raw `.rom`/`.bin` images remain byte-exact.
 
-Parallel-flash writes use the byte-mode AMD/JEDEC command protocol with `AAA/555` unlock addresses, DQ7 data polling, DQ5 timeout handling, 128 KiB sector erase, and read-back verification. Mapped uploads use the parallel NOR itself as overlap-safe temporary storage. `/O_IRQ` remains asserted throughout receive/program work and is released on every completion or failure path. If a powered SNES appears, programming aborts before the firmware reconnects the console bus.
+Parallel-flash writes use the byte-mode AMD/JEDEC command protocol with `AAA/555` unlock addresses, DQ7 data polling, DQ5 timeout handling, CFI-discovered physical sector erase, and read-back verification. No chip erase is performed during the probe or USB installation. Mapped uploads use the parallel NOR itself as overlap-safe temporary storage. `/O_IRQ` remains asserted throughout receive/program work and is released on every completion or failure path. If a powered SNES appears, programming aborts before the firmware reconnects the console bus.
 
 ---
 

@@ -87,7 +87,7 @@ static void check_prefix() {
 }
 int main() {
     sdk_test::reset_hardware();
-    sdk_test::set_gpio_level(SNES_PRES_N_PIN, false);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
     sdk_test::set_gpio_level(SNES_I_RESET_N_PIN, true);
     sdk_flash::bytes.fill(0xFF);
     qspi_save_init(ram);

@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <cstring>
 
 #include "pico.h"
 #include "hardware/dma.h"
@@ -63,7 +64,7 @@ static void init_bus(SuperFx& fx, TestMemory& memory, const FxConfig& config) {
     snes_bus_init();
     snes_pio_set_rom_map(SnesRomMap::Fx3Physical);
     sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
-    snes_bus_start(fx);
+    test_require(snes_bus_start(fx) == nullptr, "SNES bus initialization failed");
 }
 
 static bool control_bit(unsigned pin) {
@@ -207,9 +208,9 @@ static void test_fx3_audio_host_window() {
                      inject_read(0x00, static_cast<uint16_t>(fx3_audio::MMIO_BASE +
                                                              fx3_audio::Error)) ==
                          static_cast<uint8_t>(Fx3AudioError::Unavailable),
-                 "Rev-A PLAY did not fail safely when SD is unavailable");
+                 "PLAY did not fail safely when SD is unavailable");
     test_require(inject_read(0x80, fx3_audio::HDMA_BASE) == 0,
-                 "disabled Rev-A audio window exposed parallel ROM data");
+                 "unavailable-source audio window exposed parallel ROM data");
     test_require(inject_read_word(0x40, fx3_audio::HDMA_BASE, true) == 0,
                  "FX3 audio window was decoded outside low cartridge banks");
 }
@@ -314,17 +315,23 @@ static void test_console_presence_and_local_reset() {
     SuperFx fx;
     init_bus(fx, memory, fx3_config);
 
+    const auto boot = snes_bus_nor_reset_timing();
+    test_require(boot.guard_us == 50 && boot.released_us - boot.asserted_us >= 1 &&
+                     boot.ready_us - boot.asserted_us >= 51 &&
+                     boot.ready_us - boot.released_us >= 2 && boot.wait_us <= 50,
+                 "boot NOR reset did not use the short datasheet guard");
+
     sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
     snes_bus_service();
+    const auto usb = snes_bus_nor_reset_timing();
+    test_require(usb.guard_us == 1000 && usb.released_us - usb.asserted_us >= 1 &&
+                     usb.ready_us - usb.asserted_us >= 1001 &&
+                     usb.ready_us - usb.released_us >= 2 && usb.wait_us <= 1000,
+                 "standalone NOR reset did not enforce its longer recovery guard");
     test_require(snes_bus_usb_mode(),
-                 "deasserted /SNES_PRES did not select USB mode");
+                 "deasserted SNES_PRES did not select USB mode");
     require_control_word(SNES_CONTROL_STANDALONE,
                          "console removal did not disable C_OE#/A_OE#/D_OE# and ROM strobes");
-#if SUPERFX3_BOARD_REVISION == 1
-    test_require(sdk_test::gpio_dir[SNES_I_RESET_N_PIN] &&
-                     sdk_test::gpio_level[SNES_I_RESET_N_PIN],
-                 "C_OE# disable did not leave I_RST# locally driven inactive");
-#else
     test_require(!sdk_test::gpio_dir[SNES_I_RESET_N_PIN] &&
                      sdk_test::gpio_dir[SNES_O_RESET_N_PIN] &&
                      sdk_test::gpio_level[SNES_O_RESET_N_PIN] &&
@@ -332,22 +339,93 @@ static void test_console_presence_and_local_reset() {
                      !sdk_test::gpio_pullup[SNES_PRES_PIN] &&
                      sdk_test::gpio_dir[SNES_SD_CS_N_PIN] &&
                      sdk_test::gpio_level[SNES_SD_CS_N_PIN],
-                 "Rev-B presence/SD/reset pins did not retain their isolated directions");
-#endif
+                 "Presence/SD/reset pins did not retain their isolated directions");
     require_translated_strobes_input("standalone mode drove /I_RD or /I_WR");
     test_require(!sdk_test::pio[PIO1_INDEX].enabled[RESET_SM] &&
                      !sdk_test::pio[PIO2_INDEX].enabled[READ_SM],
                  "standalone mode left PIO console watchers running");
 
+    const uint64_t before_reconnect = sdk_test::busy_wait_cycles;
     sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
     snes_bus_service();
+    test_require(sdk_test::busy_wait_cycles == before_reconnect,
+                 "console reconnect inserted a local NOR recovery delay");
     test_require(!snes_bus_usb_mode(),
-                 "asserted /SNES_PRES did not select SNES mode");
+                 "asserted SNES_PRES did not select SNES mode");
     require_control_word(SNES_CONTROL_CONSOLE_IDLE,
                          "console reconnect did not restore translator listening state");
     test_require(!sdk_test::gpio_dir[SNES_I_RESET_N_PIN],
                  "console reconnect enabled C_OE# before releasing local I_RST#");
     require_translated_strobes_input("console reconnect drove /I_RD or /I_WR");
+}
+
+static void test_startup_resource_failure() {
+    for (unsigned failure = 0; failure < 5; ++failure) {
+        TestMemory memory{};
+        SuperFx fx;
+        sdk_test::reset_hardware();
+        const FxBackend backend = make_test_backend(memory);
+        fx.init(fx3_config, backend);
+        fx_sync_init(fx, backend);
+        snes_bus_init();
+        sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
+        const char* expected = nullptr;
+        switch (failure) {
+        case 0: sdk_test::pio[PIO0_INDEX].fail_gpio_base = true; expected = "GPIO windows"; break;
+        case 1: sdk_test::pio[PIO0_INDEX].next_sm = sdk_test::SM_COUNT; expected = "claim SNES PIO"; break;
+        case 2: sdk_test::pio[PIO0_INDEX].next_offset = 32; expected = "load SNES PIO"; break;
+        case 3: sdk_test::pio[PIO0_INDEX].fail_sm_init = true; expected = "initialize PIO"; break;
+        case 4: sdk_test::next_dma = sdk_test::DMA_COUNT; expected = "DMA"; break;
+        }
+        const char* error = snes_bus_start(fx);
+        test_require(error && expected && std::strstr(error, expected),
+                     "startup resource failure did not return a specific reason");
+        test_require(!snes_bus_usb_mode() && snes_bus_fault_usb_mode(),
+                     "failed bus startup exposed normal programming permission");
+        require_control_word(SNES_CONTROL_STANDALONE,
+                             "failed bus startup did not keep the cartridge isolated");
+        for (const auto& pio : sdk_test::pio)
+            for (bool enabled : pio.enabled)
+                test_require(!enabled, "startup failure left a PIO machine enabled");
+        sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
+        test_require(!snes_bus_fault_usb_mode(),
+                     "diagnostic access remained enabled with SNES present");
+    }
+}
+
+static void test_nor_reset_elapsed_time() {
+    TestMemory memory{};
+    SuperFx fx;
+    sdk_test::reset_hardware();
+    const FxBackend backend = make_test_backend(memory);
+    fx.init(fx3_config, backend);
+    fx_sync_init(fx, backend);
+
+    // Simulate an already-running RP2350 and work while reset is asserted.
+    sdk_test::busy_wait_cycles = 5000u * 150u;
+    sdk_test::busy_wait_hook = [] {
+        sdk_test::busy_wait_cycles += 100u * 150u;
+        sdk_test::busy_wait_hook = nullptr;
+    };
+    snes_bus_init();
+    const auto boot = snes_bus_nor_reset_timing();
+    test_require(boot.bus_init_us == 5000 && boot.released_us - boot.asserted_us >= 101 &&
+                     boot.wait_us == 2 && boot.ready_us - boot.released_us >= 2,
+                 "boot guard waited again for time already elapsed");
+
+    snes_pio_set_rom_map(SnesRomMap::Fx3Physical);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
+    test_require(snes_bus_start(fx) == nullptr, "SNES bus initialization failed");
+    sdk_test::busy_wait_hook = [] {
+        sdk_test::busy_wait_cycles += 1200u * 150u;
+        sdk_test::busy_wait_hook = nullptr;
+    };
+    sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
+    snes_bus_service();
+    const auto usb = snes_bus_nor_reset_timing();
+    test_require(usb.guard_us == 1000 && usb.released_us - usb.asserted_us >= 1201 &&
+                     usb.wait_us == 2 && usb.ready_us - usb.released_us >= 2,
+                 "USB guard waited again for time already elapsed");
 }
 
 static void test_pio_reset_reaches_core1() {
@@ -455,6 +533,8 @@ int main() {
     test_legacy_physical_rom_transaction();
     test_pause_resume_safety();
     test_console_presence_and_local_reset();
+    test_nor_reset_elapsed_time();
+    test_startup_resource_failure();
     test_pio_reset_reaches_core1();
     test_post_reset_write_cannot_overtake_reset();
     test_o_irq_output();

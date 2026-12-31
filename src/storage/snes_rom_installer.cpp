@@ -12,6 +12,20 @@
 namespace {
 constexpr uint32_t INVALID_ADDRESS = 0xFFFFFFFFu;
 constexpr uint16_t INVALID_PAGE = 0xFFFFu;
+constexpr uint32_t PAGE_SIZE = ParallelRomProgrammer::MIN_SECTOR_SIZE;
+
+bool page_marked(const uint8_t* bitmap, uint32_t address) {
+    const uint32_t page = address / PAGE_SIZE;
+    return (bitmap[page >> 3] & (1u << (page & 7u))) != 0;
+}
+
+void mark_sector(uint8_t* bitmap, const ParallelRomSector& sector) {
+    for (uint32_t address = sector.base; address < sector.base + sector.size;
+         address += PAGE_SIZE) {
+        const uint32_t page = address / PAGE_SIZE;
+        bitmap[page >> 3] |= static_cast<uint8_t>(1u << (page & 7u));
+    }
+}
 }
 
 SnesRomInstaller::SnesRomInstaller(const ParallelRomBus& bus,
@@ -21,9 +35,12 @@ SnesRomInstaller::SnesRomInstaller(const ParallelRomBus& bus,
 bool SnesRomInstaller::probe() {
     if (!parallel_rom_.probe()) {
         capacity_ = 0;
+        status_ = SnesRomInstallStatus::UnsupportedFlash;
         return false;
     }
     capacity_ = parallel_rom_.capacity();
+    if (status_ == SnesRomInstallStatus::UnsupportedFlash)
+        status_ = SnesRomInstallStatus::Idle;
     return true;
 }
 
@@ -45,6 +62,7 @@ void SnesRomInstaller::fail(SnesRomInstallStatus status) {
     status_ = status;
     parallel_rom_.reset();
     staging_sector_ = INVALID_ADDRESS;
+    staging_size_ = 0;
     staging_dirty_ = false;
     set_busy(false);
 }
@@ -67,15 +85,18 @@ bool SnesRomInstaller::begin(UsbRomFileType type) {
     installed_info_ = {};
     upload_page_count_ = 0;
     staging_sector_ = INVALID_ADDRESS;
+    staging_size_ = 0;
     staging_dirty_ = false;
     memset(spill_, 0xFF, sizeof(spill_));
-    memset(erased_sectors_, 0, sizeof(erased_sectors_));
-    memset(final_sectors_, 0, sizeof(final_sectors_));
+    memset(erased_pages_, 0, sizeof(erased_pages_));
+    memset(final_pages_, 0, sizeof(final_pages_));
     memset(copier_header_, 0xFF, sizeof(copier_header_));
     for (uint16_t& page : representative_)
         page = INVALID_PAGE;
     set_busy(true);
-    if (!probe()) {
+    // USB mode entry already probed the device. Direct callers may begin
+    // without that step, but a known geometry is reused for the entire session.
+    if (!capacity_ && !probe()) {
         fail(SnesRomInstallStatus::UnsupportedFlash);
         return false;
     }
@@ -89,46 +110,47 @@ bool SnesRomInstaller::flush() {
     }
     if (!staging_dirty_)
         return true;
-    if (!parallel_rom_.erase_sector(staging_sector_)) {
+    const ParallelRomSector sector{staging_sector_, staging_size_};
+    if (!parallel_rom_.erase_sector(sector.base)) {
         fail(SnesRomInstallStatus::FlashError);
         return false;
     }
-    for (uint32_t index = 0; index < sizeof(sector_buffer_); ++index) {
+    for (uint32_t index = 0; index < sector.size; ++index) {
         if (!active()) {
             abort();
             return false;
         }
         if (sector_buffer_[index] != 0xFF &&
-            !parallel_rom_.program_byte(staging_sector_ + index, sector_buffer_[index])) {
+            !parallel_rom_.program_byte(sector.base + index, sector_buffer_[index])) {
             fail(SnesRomInstallStatus::FlashError);
             return false;
         }
         if (hooks_.service && (index & 0xFFu) == 0)
             hooks_.service(hooks_.context);
     }
-    if (!parallel_rom_.verify(staging_sector_, sector_buffer_, sizeof(sector_buffer_))) {
-        fail(SnesRomInstallStatus::FlashError);
+    if (!active() || !parallel_rom_.verify(sector.base, sector_buffer_, sector.size) || !active()) {
+        fail(active() ? SnesRomInstallStatus::FlashError : SnesRomInstallStatus::Aborted);
         return false;
     }
-    const uint32_t sector = staging_sector_ / ParallelRomProgrammer::SECTOR_SIZE;
-    erased_sectors_[sector >> 3] |= static_cast<uint8_t>(1u << (sector & 7u));
+    mark_sector(erased_pages_, sector);
     staging_dirty_ = false;
     return true;
 }
 
 bool SnesRomInstaller::load_staging_sector(uint32_t address) {
-    const uint32_t base = address & ~(ParallelRomProgrammer::SECTOR_SIZE - 1u);
-    if (base == staging_sector_)
+    if (staging_sector_ != INVALID_ADDRESS && address >= staging_sector_ &&
+        address - staging_sector_ < staging_size_)
         return true;
-    if (!flush())
+    ParallelRomSector sector{};
+    if (!parallel_rom_.sector_at(address, sector) || !flush())
         return false;
-    staging_sector_ = base;
-    const uint32_t sector = base / ParallelRomProgrammer::SECTOR_SIZE;
-    if (erased_sectors_[sector >> 3] & (1u << (sector & 7u))) {
-        for (uint32_t i = 0; i < sizeof(sector_buffer_); ++i)
-            sector_buffer_[i] = bus_.read(bus_.context, base + i);
+    staging_sector_ = sector.base;
+    staging_size_ = sector.size;
+    if (page_marked(erased_pages_, sector.base)) {
+        for (uint32_t i = 0; i < sector.size; ++i)
+            sector_buffer_[i] = bus_.read(bus_.context, sector.base + i);
     } else {
-        memset(sector_buffer_, 0xFF, sizeof(sector_buffer_));
+        memset(sector_buffer_, 0xFF, sector.size);
     }
     return true;
 }
@@ -195,10 +217,9 @@ uint8_t SnesRomInstaller::read_staged(uint32_t offset) const {
         return offset < capacity_ + sizeof(spill_) ?
             spill_[offset - capacity_] : 0xFF;
     if (staging_sector_ != INVALID_ADDRESS && offset >= staging_sector_ &&
-        offset - staging_sector_ < sizeof(sector_buffer_))
+        offset - staging_sector_ < staging_size_)
         return sector_buffer_[offset - staging_sector_];
-    const uint32_t sector = offset / ParallelRomProgrammer::SECTOR_SIZE;
-    return (erased_sectors_[sector >> 3] & (1u << (sector & 7u))) ?
+    return page_marked(erased_pages_, offset) ?
         bus_.read(bus_.context, offset) : 0xFF;
 }
 
@@ -259,6 +280,7 @@ bool SnesRomInstaller::materialize_upload() {
     if (!flush())
         return false;
     staging_sector_ = INVALID_ADDRESS;
+    staging_size_ = 0;
     return true;
 }
 
@@ -272,41 +294,39 @@ bool SnesRomInstaller::copy_to_temp(uint32_t source_offset, uint32_t size,
                                     uint32_t destination, bool descending) {
     if (!size)
         return true;
-    const uint32_t first_sector = destination & ~(ParallelRomProgrammer::SECTOR_SIZE - 1u);
+    if (destination > capacity_ || size > capacity_ - destination)
+        return false;
     const uint32_t end = destination + size;
-    const uint32_t sector_count =
-        (end - first_sector + ParallelRomProgrammer::SECTOR_SIZE - 1u) /
-        ParallelRomProgrammer::SECTOR_SIZE;
+    uint32_t cursor = descending ? end : destination;
+    while (descending ? cursor > destination : cursor < end) {
+        ParallelRomSector sector{};
+        if (!parallel_rom_.sector_at(descending ? cursor - 1u : cursor, sector))
+            return false;
+        memset(sector_buffer_, 0xFF, sector.size);
 
-    for (uint32_t step = 0; step < sector_count; ++step) {
-        const uint32_t sector_index = descending ? sector_count - 1u - step : step;
-        const uint32_t sector_address = first_sector +
-            sector_index * ParallelRomProgrammer::SECTOR_SIZE;
-        memset(sector_buffer_, 0xFF, sizeof(sector_buffer_));
-
-        const uint32_t copy_begin = sector_address > destination ? sector_address : destination;
-        const uint32_t sector_end = sector_address + ParallelRomProgrammer::SECTOR_SIZE;
+        const uint32_t copy_begin = sector.base > destination ? sector.base : destination;
+        const uint32_t sector_end = sector.base + sector.size;
         const uint32_t copy_end = sector_end < end ? sector_end : end;
         for (uint32_t address = copy_begin; address < copy_end; ++address) {
             const uint32_t source = source_offset + address - destination;
-            sector_buffer_[address - sector_address] = read_staged(source);
+            sector_buffer_[address - sector.base] = read_staged(source);
         }
 
-        if (!parallel_rom_.erase_sector(sector_address))
+        if (!active() || !parallel_rom_.erase_sector(sector.base))
             return false;
-        const uint32_t sector = sector_address / ParallelRomProgrammer::SECTOR_SIZE;
-        erased_sectors_[sector >> 3] |= static_cast<uint8_t>(1u << (sector & 7u));
-        for (uint32_t index = 0; index < ParallelRomProgrammer::SECTOR_SIZE; ++index) {
+        for (uint32_t index = 0; index < sector.size; ++index) {
             if (!active())
                 return false;
             if (sector_buffer_[index] != 0xFF &&
-                !parallel_rom_.program_byte(sector_address + index, sector_buffer_[index]))
+                !parallel_rom_.program_byte(sector.base + index, sector_buffer_[index]))
                 return false;
             if (hooks_.service && (index & 0xFFu) == 0)
                 hooks_.service(hooks_.context);
         }
-        if (!parallel_rom_.verify(sector_address, sector_buffer_, sizeof(sector_buffer_)))
+        if (!parallel_rom_.verify(sector.base, sector_buffer_, sector.size))
             return false;
+        mark_sector(erased_pages_, sector);
+        cursor = descending ? sector.base : sector_end;
     }
     return true;
 }
@@ -319,8 +339,7 @@ bool SnesRomInstaller::read_install_source(const SnesRomInfo& info, uint32_t off
         return true;
     }
 
-    const uint32_t sector = staged / ParallelRomProgrammer::SECTOR_SIZE;
-    if (!(final_sectors_[sector >> 3] & (1u << (sector & 7u)))) {
+    if (!page_marked(final_pages_, staged)) {
         value = bus_.read(bus_.context, staged);
         return true;
     }
@@ -355,8 +374,9 @@ bool SnesRomInstaller::mapping_fits(const SnesRomInfo& info) {
     return true;
 }
 
-bool SnesRomInstaller::program_sector(uint32_t address, const SnesRomInfo& info) {
-    for (uint32_t index = 0; index < ParallelRomProgrammer::SECTOR_SIZE; ++index) {
+bool SnesRomInstaller::program_sector(const ParallelRomSector& sector, const SnesRomInfo& info) {
+    const uint32_t address = sector.base;
+    for (uint32_t index = 0; index < sector.size; ++index) {
         bool assigned = false;
         uint8_t value = 0xFF;
         for (uint32_t alias = address + index;
@@ -374,11 +394,9 @@ bool SnesRomInstaller::program_sector(uint32_t address, const SnesRomInfo& info)
         sector_buffer_[index] = value;
     }
 
-    if (!parallel_rom_.erase_sector(address))
+    if (!active() || !parallel_rom_.erase_sector(address))
         return false;
-    const uint32_t sector = address / ParallelRomProgrammer::SECTOR_SIZE;
-    erased_sectors_[sector >> 3] |= static_cast<uint8_t>(1u << (sector & 7u));
-    for (uint32_t index = 0; index < ParallelRomProgrammer::SECTOR_SIZE; ++index) {
+    for (uint32_t index = 0; index < sector.size; ++index) {
         if (!active())
             return false;
         if (sector_buffer_[index] != 0xFF &&
@@ -387,10 +405,11 @@ bool SnesRomInstaller::program_sector(uint32_t address, const SnesRomInfo& info)
         if (hooks_.service && (index & 0xFFu) == 0)
             hooks_.service(hooks_.context);
     }
-    if (!parallel_rom_.verify(address, sector_buffer_, sizeof(sector_buffer_)))
+    if (!parallel_rom_.verify(address, sector_buffer_, sector.size))
         return false;
+    mark_sector(erased_pages_, sector);
     for (uint32_t page_address = address;
-         page_address < address + ParallelRomProgrammer::SECTOR_SIZE;
+         page_address < address + sector.size;
          page_address += PAGE_SIZE) {
         for (uint32_t alias = page_address;
              alias < ParallelRomProgrammer::MAX_CAPACITY; alias += capacity_) {
@@ -399,17 +418,22 @@ bool SnesRomInstaller::program_sector(uint32_t address, const SnesRomInfo& info)
                 representative_[source / PAGE_SIZE] = static_cast<uint16_t>(page_address / PAGE_SIZE);
         }
     }
-    final_sectors_[sector >> 3] |= static_cast<uint8_t>(1u << (sector & 7u));
+    mark_sector(final_pages_, sector);
     return true;
 }
 
 bool SnesRomInstaller::program_range(uint32_t begin, uint32_t end, bool descending,
                                      const SnesRomInfo& info) {
-    const uint32_t count = (end - begin) / ParallelRomProgrammer::SECTOR_SIZE;
-    for (uint32_t step = 0; step < count; ++step) {
-        const uint32_t sector = descending ? count - 1u - step : step;
-        if (!program_sector(begin + sector * ParallelRomProgrammer::SECTOR_SIZE, info))
+    if (begin > end || end > capacity_)
+        return false;
+    uint32_t cursor = descending ? end : begin;
+    while (descending ? cursor > begin : cursor < end) {
+        ParallelRomSector sector{};
+        if (!parallel_rom_.sector_at(descending ? cursor - 1u : cursor, sector) ||
+            sector.base < begin || sector.base + sector.size > end ||
+            !program_sector(sector, info))
             return false;
+        cursor = descending ? sector.base : sector.base + sector.size;
     }
     return true;
 }

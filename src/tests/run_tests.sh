@@ -114,39 +114,37 @@ build_bus_integration_tests() {
         tests/bus_integration_tests.cpp "${CORE_SOURCES[@]}" platform/rp2350/fx_sync.cpp \
         platform/rp2350/snes_bus.cpp platform/rp2350/snes_pio.cpp \
         audio/fx3_audio_stream.cpp video/fx3_video_stream.cpp storage/snes_rom_layout.cpp \
-        -o "$BUILD/bus_integration_tests"
+        platform/rp2350/qspi_bus.cpp -o "$BUILD/bus_integration_tests"
 }
 
 build_video_stream_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AUDIO_SD=1 tests/video_stream_tests.cpp video/fx3_video_stream.cpp \
+        tests/video_stream_tests.cpp video/fx3_video_stream.cpp \
         -o "$BUILD/video_stream_tests"
 }
 
 build_video_sync_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AUDIO_SD=1 tests/video_sync_tests.cpp "${CORE_SOURCES[@]}" \
+        tests/video_sync_tests.cpp "${CORE_SOURCES[@]}" \
         platform/rp2350/fx_sync.cpp -o "$BUILD/video_sync_tests"
 }
 
 build_audio_stream_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AUDIO_SD=1 -DSDK_TEST_THREADED_CRITICAL_SECTIONS -pthread \
+        -DSDK_TEST_THREADED_CRITICAL_SECTIONS -pthread \
         tests/audio_stream_tests.cpp \
         audio/fx3_audio_stream.cpp -o "$BUILD/audio_stream_tests"
 }
 
 build_audio_sd_tests() {
-    local revision="$1"
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_BOARD_REVISION="$revision" tests/audio_sd_tests.cpp \
+        tests/audio_sd_tests.cpp \
         platform/rp2350/fx3_audio_sd.cpp platform/rp2350/sd_audio_source.cpp \
-        -o "$BUILD/audio_sd_tests_rev_$revision"
+        tests/stubs/isolated_hardware.cpp -o "$BUILD/audio_sd_tests"
 }
 
 build_qspi_sd_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AUDIO_SD=1 -DSUPERFX3_BOARD_REVISION=2 \
         -DSDK_TEST_FLASH_EMULATION -DSDK_TEST_THREADED_CRITICAL_SECTIONS -pthread \
         tests/qspi_sd_tests.cpp "${CORE_SOURCES[@]}" audio/fx3_audio_stream.cpp video/fx3_video_stream.cpp \
         platform/rp2350/fx_sync.cpp platform/rp2350/snes_bus.cpp platform/rp2350/snes_pio.cpp \
@@ -156,29 +154,21 @@ build_qspi_sd_tests() {
 
 build_sd_audio_source_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AUDIO_SD=1 -DSUPERFX3_BOARD_REVISION=2 \
         tests/sd_audio_source_tests.cpp audio/fx3_audio_stream.cpp \
         platform/rp2350/fx3_audio_sd.cpp platform/rp2350/sd_audio_source.cpp \
         -o "$BUILD/sd_audio_source_tests"
 }
 
-build_rev_b_bus_tests() {
-    "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_BOARD_REVISION=2 tests/bus_integration_tests.cpp "${CORE_SOURCES[@]}" \
-        platform/rp2350/fx_sync.cpp platform/rp2350/snes_bus.cpp platform/rp2350/snes_pio.cpp \
-        audio/fx3_audio_stream.cpp video/fx3_video_stream.cpp storage/snes_rom_layout.cpp -o "$BUILD/rev_b_bus_tests"
-}
-
 build_fx_core_sanity() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
         tests/fx_core_sanity.cpp "${CORE_SOURCES[@]}" platform/rp2350/fx_backend.cpp \
-        tests/sdk_stubs/flash_end.cpp -o "$BUILD/fx_core_sanity"
+        tests/sdk_stubs/flash_end.cpp tests/stubs/isolated_hardware.cpp -o "$BUILD/fx_core_sanity"
 }
 
 build_register_backend_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
         tests/register_backend_tests.cpp "${CORE_SOURCES[@]}" platform/rp2350/fx_backend.cpp \
-        tests/sdk_stubs/flash_end.cpp -o "$BUILD/register_backend_tests"
+        tests/sdk_stubs/flash_end.cpp tests/stubs/isolated_hardware.cpp -o "$BUILD/register_backend_tests"
 }
 
 build_save_journal_tests() {
@@ -191,14 +181,14 @@ build_qspi_save_integration_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
         -DSDK_TEST_FLASH_EMULATION tests/qspi_save_integration_tests.cpp \
         platform/rp2350/qspi_save.cpp platform/rp2350/qspi_bus.cpp storage/fx3_save_journal.cpp \
-        -o "$BUILD/qspi_save_integration_tests"
+        tests/stubs/isolated_hardware.cpp -o "$BUILD/qspi_save_integration_tests"
 }
 
 build_save_stop_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
         -DSDK_TEST_FLASH_EMULATION tests/save_stop_tests.cpp "${CORE_SOURCES[@]}" \
         platform/rp2350/qspi_save.cpp platform/rp2350/qspi_bus.cpp storage/fx3_save_journal.cpp \
-        -o "$BUILD/save_stop_tests"
+        tests/stubs/isolated_hardware.cpp -o "$BUILD/save_stop_tests"
 }
 
 build_parallel_rom_programmer_tests() {
@@ -219,6 +209,12 @@ build_usb_rom_volume_tests() {
         -o "$BUILD/usb_rom_volume_tests"
 }
 
+build_usb_nor_fault_tests() {
+    "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
+        tests/usb_nor_fault_tests.cpp "${STORAGE_SOURCES[@]}" usb/usb_rom_loader.cpp \
+        -o "$BUILD/usb_nor_fault_tests"
+}
+
 build_usb_block_order_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${CORE_INCLUDES[@]}" \
         tests/usb_block_order_tests.cpp storage/usb_rom_volume.cpp \
@@ -231,18 +227,12 @@ build_snes_rom_installer_tests() {
         tests/snes_rom_installer_tests.cpp "${STORAGE_SOURCES[@]}" \
         platform/rp2350/qspi_rom.cpp \
         platform/rp2350/qspi_bus.cpp \
-        -o "$BUILD/snes_rom_installer_tests"
+        tests/stubs/isolated_hardware.cpp -o "$BUILD/snes_rom_installer_tests"
 }
 
 build_production_stub() {
     "$CXX" "${COMMON_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
         "${PRODUCTION_SOURCES[@]}" -o "$BUILD/superfx3_stub_link"
-}
-
-build_production_stub_rev_b() {
-    "$CXX" "${COMMON_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AUDIO_SD=1 -DSUPERFX3_BOARD_REVISION=2 \
-        "${PRODUCTION_SOURCES[@]}" -o "$BUILD/superfx3_rev_b_stub_link"
 }
 
 build_production_stub_aot() {
@@ -252,7 +242,7 @@ build_production_stub_aot() {
     "${CC:-gcc}" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I. \
         -c "$BUILD/fx3_aot.c" -o "$BUILD/fx3_aot.o"
     "$CXX" "${COMMON_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSUPERFX3_AOT=1 -DSUPERFX3_AUDIO_SD=1 -DSUPERFX3_BOARD_REVISION=2 \
+        -DSUPERFX3_AOT=1 \
         "${PRODUCTION_SOURCES[@]}" "$BUILD/fx3_aot.o" -o "$BUILD/superfx3_aot_stub_link"
 }
 
@@ -290,12 +280,8 @@ run_stage "RUN video_sync_tests" "$BUILD/video_sync_tests"
 run_stage "Video converter/integration" python3 tests/video_packer_tests.py
 run_stage "CXX audio_stream_tests" build_audio_stream_tests
 run_stage "RUN audio_stream_tests" "$BUILD/audio_stream_tests"
-run_stage "CXX Rev-A audio SD hooks" build_audio_sd_tests 1
-run_stage "RUN Rev-A audio SD hooks" "$BUILD/audio_sd_tests_rev_1"
-run_stage "CXX Rev-B audio SD hooks" build_audio_sd_tests 2
-run_stage "RUN Rev-B audio SD hooks" "$BUILD/audio_sd_tests_rev_2"
-run_stage "CXX Rev-B presence/reset" build_rev_b_bus_tests
-run_stage "RUN Rev-B presence/reset" "$BUILD/rev_b_bus_tests"
+run_stage "CXX audio SD hooks" build_audio_sd_tests
+run_stage "RUN audio SD hooks" "$BUILD/audio_sd_tests"
 run_stage "CXX shared QSPI/SD" build_qspi_sd_tests
 run_stage "RUN shared QSPI/SD" "$BUILD/qspi_sd_tests"
 run_stage "CXX SD/FAT audio source" build_sd_audio_source_tests
@@ -330,6 +316,9 @@ run_stage "CXX SNES ROM layout" build_snes_rom_layout_tests
 run_stage "RUN SNES ROM layout" "$BUILD/snes_rom_layout_tests"
 run_stage "CXX USB ROM volume" build_usb_rom_volume_tests
 run_stage "RUN USB ROM volume" "$BUILD/usb_rom_volume_tests"
+run_stage "CXX USB NOR fault mode" build_usb_nor_fault_tests
+run_stage "RUN USB NOR fault mode" "$BUILD/usb_nor_fault_tests"
+run_stage "RUN USB startup fault mode" "$BUILD/usb_nor_fault_tests" startup
 run_stage "CXX USB block ordering" build_usb_block_order_tests
 run_stage "RUN USB block ordering" "$BUILD/usb_block_order_tests"
 run_stage "CXX NOR installer integration" build_snes_rom_installer_tests
@@ -337,9 +326,8 @@ run_stage "RUN NOR installer integration" "$BUILD/snes_rom_installer_tests"
 
 echo
 echo "== Full production strict stub link =="
-run_stage "CXX Rev-A production stub link" build_production_stub
-run_stage "CXX Rev-B production stub link" build_production_stub_rev_b
-run_stage "CXX Rev-B AOT production link" build_production_stub_aot
+run_stage "CXX production stub link" build_production_stub
+run_stage "CXX AOT production link" build_production_stub_aot
 
 echo
 status "All host/static tests" "PASS"
