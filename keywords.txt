@@ -118,6 +118,9 @@ fx_sync_core1_service	KEYWORD2
 fx_sync_cpu_ram_read	KEYWORD2
 fx_sync_cpu_ram_write	KEYWORD2
 fx_sync_cpu_read	KEYWORD2
+fx_sync_priority_cpu_read	KEYWORD2
+fx_sync_priority_cpu_write	KEYWORD2
+fx_sync_priority_ram_write	KEYWORD2
 fx_sync_cpu_write	KEYWORD2
 fx_sync_idle	KEYWORD2
 fx_sync_init	KEYWORD2
@@ -208,13 +211,18 @@ snes_bus_set_console_allowed	KEYWORD2
 snes_bus_start	KEYWORD2
 snes_bus_usb_mode	KEYWORD2
 snes_busy_irq_write	KEYWORD2
+snes_compact_even_bits	KEYWORD2
 snes_data_from_gpio	KEYWORD2
 snes_data_to_gpio	KEYWORD2
 snes_irq_write	KEYWORD2
+snes_native_ram_offset	KEYWORD2
 snes_pack_address_raw	KEYWORD2
 snes_pack_data_raw	KEYWORD2
+snes_pio_bind_ram	KEYWORD2
 snes_pio_pause	KEYWORD2
+snes_pio_priority_poll	KEYWORD2
 snes_pio_queue_fault	KEYWORD2
+snes_pio_read_deadline_fault	KEYWORD2
 snes_pio_request_rom_ownership	KEYWORD2
 snes_pio_reset_pending	KEYWORD2
 snes_pio_resume	KEYWORD2
@@ -223,6 +231,7 @@ snes_pio_sd_end	KEYWORD2
 snes_pio_service_reset	KEYWORD2
 snes_pio_set_rom_map	KEYWORD2
 snes_pio_start	KEYWORD2
+snes_reverse_bits	KEYWORD2
 snes_pio_stop	KEYWORD2
 snes_pio_sync_rom_ownership	KEYWORD2
 snes_pio_try_resume	KEYWORD2

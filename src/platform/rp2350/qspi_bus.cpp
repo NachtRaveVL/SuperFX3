@@ -80,11 +80,10 @@ void qspi_bus_audio_end() {
     // XIP is restored before freeing the owner or publishing the end of this window.
     qspi_bus_release();
     g_audio_phase.store(AudioPhase::Ending, std::memory_order_release);
-    while (g_audio_phase.load(std::memory_order_acquire) != AudioPhase::Idle) {
-        // A full write queue must not leave a PIO IRQ waiting for its own core's return.
-        fx_sync_sd_drain_writes();
+    // SD read handlers own the stopped state until Core 0 restores normal IRQ roots.
+    // The half-full cancellation watermark reserves command space for this handoff.
+    while (g_audio_phase.load(std::memory_order_acquire) != AudioPhase::Idle)
         tight_loop_contents();
-    }
     fx_sync_sd_drain_writes();
 }
 

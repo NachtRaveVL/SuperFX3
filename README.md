@@ -59,7 +59,7 @@ The RP2350B splits the work between both cores:
 * Core 0 services the SNES cartridge bus and cross-core communication.
 * Core 1 runs FX code while the GSU is active.
 
-PIO handles the timing-sensitive bus work, including SuperFX address decoding, SNES write capture, read service, and bus-control changes.
+Native FX3 NOR reads use a separate autonomous PIO state machine. Core 0 services SRAM and register reads using SRAM-resident lookup tables before background work.
 
 The RP2350 provides 128 KiB of physical shared SRAM behind banks `$70-$71`. The SNES-visible window follows the installed ROM header's SRAM-size declaration and mirrors smaller SRAM sizes through that window, while the GSU retains the full physical backing. The default planar framebuffer lives in bank `$71`; SCMR and SCBR retain the normal 2/4/8bpp mode and base-selection behavior. The FX3 processor reads its FX-visible ROM through QSPI XIP.
 
@@ -90,7 +90,8 @@ Signal | RP2350B GPIO | Description
 `/A_OE`, `/C_OE`, `D_DIR`, `/D_OE` | GPIO4-GPIO7 | Address, control, and data translator/transceiver controls
 `I_A0-I_A23` | GPIO8-GPIO31 | Routed address inputs; physical order is explicitly packed/unpacked
 `SNES_PRES` | GPIO32 | Active-high console presence
-`/I_CART`, `/I_RD`, `/I_WR`, `/I_RST`, `I_CLK` | GPIO33-GPIO37 | Translated console inputs
+`/I_CART`, `/I_RD`, `/I_WR`, `/I_RST` | GPIO33-GPIO36 | Translated console inputs
+`/I_SRAM_SEL` | GPIO37 | Native FX3 SRAM decoder
 `/O_IRQ`, `/O_RST` | GPIO38-GPIO39 | Cartridge outputs through the open-drain buffer path
 `I_D0-I_D7` | GPIO40-GPIO47 | Routed data bus; physical order is explicitly packed/unpacked
 
@@ -231,6 +232,8 @@ Configure and build from the repository root:
 cmake -S . -B build
 cmake --build build -j"$(nproc)"
 ```
+
+For NOR-only console bring-up, configure with `-DSUPERFX3_NOR_ONLY=ON`. GSU, emulated SRAM, saves, and live SD servicing are disabled in this mode.
 
 The main linked firmware output is:
 

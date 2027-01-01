@@ -7,8 +7,13 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "../../fx/fx_core.h"
 #include "../../storage/snes_rom_layout.h"
+
+/// Binds the shared atomic SRAM for direct native reads while the bus is disconnected.
+void snes_pio_bind_ram(std::atomic<uint8_t>* ram, uint32_t capacity);
 
 /// Selects the installed ROM's SRAM windows while the bus is disconnected.
 void snes_pio_set_rom_map(SnesRomMap map, uint32_t ram_size = 128u * 1024u);
@@ -30,8 +35,12 @@ void snes_pio_request_rom_ownership(bool blocked);
 void snes_pio_sync_rom_ownership();
 /// Returns true when the PIO reset watcher has observed /RESET asserted.
 bool snes_pio_reset_pending();
+/// Polls the native bus before background work; matching older SRAM writes stay visible.
+void snes_pio_priority_poll();
 /// Detects command loss so execution cannot continue with stale state.
 bool snes_pio_queue_fault();
+/// Reports a missed response deadline so the bus can isolate rather than return stale data.
+bool snes_pio_read_deadline_fault();
 /// Applies or queues a pending reset before later CPU writes; false requests a retry.
 bool snes_pio_service_reset();
 

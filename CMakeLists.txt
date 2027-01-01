@@ -84,6 +84,7 @@ target_include_directories(superfx3 PRIVATE
 )
 
 option(SUPERFX3_ROM_WRITE_PROTECTED "Disable NOR and QSPI game ROM writes" OFF)
+option(SUPERFX3_NOR_ONLY "Enable autonomous NOR-only console bring-up" OFF)
 option(SUPERFX3_PAL "Use PAL master clock for legacy GSU pacing" OFF)
 set(SUPERFX3_MIN_QSPI_SIZE_BYTES 524288 CACHE STRING "Minimum fitted QSPI capacity for firmware size check (bytes)")
 set(SUPERFX3_CHIP 3 CACHE STRING "Execution profile: 1=GSU1, 2=GSU2, 3=FX3")
@@ -94,6 +95,7 @@ endif()
 target_compile_definitions(superfx3 PRIVATE
     SUPERFX3_CHIP=${SUPERFX3_CHIP}
     SUPERFX3_PAL=$<BOOL:${SUPERFX3_PAL}>
+    SUPERFX3_NOR_ONLY=$<BOOL:${SUPERFX3_NOR_ONLY}>
     SUPERFX3_ROM_WRITE_PROTECTED=$<BOOL:${SUPERFX3_ROM_WRITE_PROTECTED}>
     PARAM_ASSERTIONS_ENABLED_HARDWARE_PIO=0
     PICO_NO_RAM_VECTOR_TABLE=0
@@ -184,12 +186,15 @@ elseif(SUPERFX3_AOT_BINARY OR SUPERFX3_AOT_SYMBOLS OR SUPERFX3_AOT_ENTRIES)
     message(FATAL_ERROR "AOT inputs require SUPERFX3_AOT_ROM for runtime identity validation")
 endif()
 
-add_custom_command(TARGET superfx3 POST_BUILD
-    COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_LIST_DIR}/src/tools/check_qspi_sd_sram.py
-            $<TARGET_FILE:superfx3> --objdump ${CMAKE_OBJDUMP}
-    VERBATIM
-)
+# NOR-only mode disables live SD servicing; its IRQ roots can be removed by the linker.
+if(NOT SUPERFX3_NOR_ONLY)
+    add_custom_command(TARGET superfx3 POST_BUILD
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_LIST_DIR}/src/tools/check_qspi_sd_sram.py
+                $<TARGET_FILE:superfx3> --objdump ${CMAKE_OBJDUMP}
+        VERBATIM
+    )
+endif()
 
 add_custom_command(
     TARGET superfx3

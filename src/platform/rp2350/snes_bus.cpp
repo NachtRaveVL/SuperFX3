@@ -249,11 +249,10 @@ void snes_bus_init() {
         gpio_set_dir(pin, GPIO_IN);
     }
     // Weak pull-ups keep active-low controls idle while their translator is disabled.
-    for (uint pin = SNES_I_CONTROL_BASE; pin <= SNES_I_CLK_PIN; ++pin) {
+    for (uint pin = SNES_I_CONTROL_BASE; pin <= SNES_I_SRAM_SEL_N_PIN; ++pin) {
         gpio_init(pin);
         gpio_set_dir(pin, GPIO_IN);
-        if (pin != SNES_I_CLK_PIN) gpio_pull_up(pin);
-        else gpio_disable_pulls(pin);
+        gpio_pull_up(pin);
     }
 
     // Establish disabled ROM/transceiver strobes before any bus output is live.
@@ -385,6 +384,10 @@ void snes_bus_service() {
     if (!g_started)
         return;
     snes_bus_poll_presence();
+    if (snes_pio_read_deadline_fault() && !g_bus_granted.load(std::memory_order_acquire)) {
+        snes_bus_fail("SNES read response missed its bus cycle");
+        return;
+    }
     if (snes_pio_queue_fault() && !g_bus_granted.load(std::memory_order_acquire)) {
         snes_bus_fail("SuperFX command queue overflow");
         return;

@@ -40,6 +40,37 @@ static __force_inline uint32_t snes_unpack_address_raw(uint32_t raw) {
            ((raw >> 22) & 1u) << 23;
 }
 
+/// Compacts every second routed address bit into a contiguous word.
+static __force_inline uint32_t snes_compact_even_bits(uint32_t value) {
+    value &= 0x55555555u;
+    value = (value | (value >> 1)) & 0x33333333u;
+    value = (value | (value >> 2)) & 0x0F0F0F0Fu;
+    value = (value | (value >> 4)) & 0x00FF00FFu;
+    return (value | (value >> 8)) & 0xFFFFu;
+}
+
+/// Reverses a GPIO word; Cortex-M33 implements this in one instruction.
+static __force_inline uint32_t snes_reverse_bits(uint32_t value) {
+#if defined(__arm__) && !defined(SUPERFX3_TEST)
+    uint32_t result;
+    __asm__("rbit %0, %1" : "=r"(result) : "r"(value));
+    return result;
+#else
+    value = ((value & 0x55555555u) << 1) | ((value >> 1) & 0x55555555u);
+    value = ((value & 0x33333333u) << 2) | ((value >> 2) & 0x33333333u);
+    value = ((value & 0x0F0F0F0Fu) << 4) | ((value >> 4) & 0x0F0F0F0Fu);
+    return (value << 24) | ((value & 0xFF00u) << 8) |
+           ((value >> 8) & 0xFF00u) | (value >> 24);
+#endif
+}
+
+/// Decodes only A0-A16 after the hardware has selected native SRAM.
+static __force_inline uint32_t snes_native_ram_offset(uint64_t gpio) {
+    const uint32_t raw = static_cast<uint32_t>(gpio >> SNES_ADDR_RAW_BASE) & 0xFFFFFFu;
+    return snes_compact_even_bits(snes_reverse_bits(raw) >> 8) |
+           (snes_compact_even_bits(raw & 0x155u) << 12);
+}
+
 /// Converts logical SNES A0-A23 order into the raw GPIO8-GPIO31 routed order.
 static __force_inline uint32_t snes_pack_address_raw(uint32_t address) {
     address &= 0x00FFFFFFu;

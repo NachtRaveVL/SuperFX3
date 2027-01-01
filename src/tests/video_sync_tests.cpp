@@ -16,7 +16,8 @@ int main() {
     memory.ram[0x10000] = 0x5A;
     fx_sync_cpu_ram_write(0x10000, 0xFF);
     fx_sync_cpu_ram_write(0x1234, 0x42);
-    fx_sync_cpu_write(0x701F, 1);
+    fx_sync_priority_cpu_write(0x701F, 1);
+    fx_sync_priority_ram_write(0x10000, 0x99, nullptr);
     test_require(memory.ram[0x10000] == 0x5A && memory.ram[0x1234] == 0x42 && !fx.running(),
                  "normal CPU writes corrupted video staging or restarted the GSU");
     test_require(fx_sync_sd_begin(), "video did not permit an SRAM-only SD service window");

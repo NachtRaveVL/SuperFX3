@@ -13,6 +13,7 @@ bool fx_sync_video_acquire();
 void fx_sync_video_release();
 
 #include <stdint.h>
+#include <atomic>
 
 #include "../../fx/fx_core.h"
 
@@ -24,6 +25,10 @@ bool fx_sync_core1_service();
 
 /// Provides a core-0-safe SNES register read using snapshots while core 1 owns state.
 uint8_t fx_sync_cpu_read(uint16_t addr);
+/// Reads native FX3 registers without waiting for shared GSU ownership.
+uint8_t fx_sync_priority_cpu_read(uint16_t addr);
+/// Applies or queues a native FX3 register write without taking the cross-core gate.
+bool fx_sync_priority_cpu_write(uint16_t addr, uint8_t value);
 /// Applies or queues a SNES register write according to current core ownership.
 /// @return True when the write was applied or queued, or false when the command queue is full.
 bool fx_sync_cpu_write(uint16_t addr, uint8_t value);
@@ -32,6 +37,8 @@ bool fx_sync_cpu_write(uint16_t addr, uint8_t value);
 uint8_t fx_sync_cpu_ram_read(uint32_t addr);
 /// Provides a core-0-safe SNES RAM write while honoring the published ownership state.
 void fx_sync_cpu_ram_write(uint32_t addr, uint8_t value);
+/// Writes native shared SRAM directly without bypassing video ownership.
+void fx_sync_priority_ram_write(uint32_t addr, uint8_t value, std::atomic<uint8_t>* ram);
 
 /// Returns the latest synchronized SNES ROM ownership state.
 bool fx_sync_rom_access_allowed();
@@ -48,7 +55,7 @@ bool fx_sync_idle();
 
 /// Transfers state ownership before the live SD window disables XIP.
 bool fx_sync_sd_begin();
-/// Serves registers through the SRAM-only SD service path.
+/// Serves registers without locking until Core 0 retires the SRAM-only SD IRQ roots.
 uint8_t fx_sync_sd_cpu_read(uint16_t addr);
 /// Queues CPU writes while core 1 cannot execute guest instructions.
 bool fx_sync_sd_cpu_write(uint16_t addr, uint8_t value);

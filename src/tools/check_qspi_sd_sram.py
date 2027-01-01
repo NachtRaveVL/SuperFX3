@@ -15,6 +15,7 @@ ROOTS = (
 )
 INDIRECT = (
     "SuperFx::cpu_read(", "fx_sync_sd_ram_read(", "fx_sync_sd_ram_write(", "fx_set_irq(",
+    "fx_sync_cpu_ram_read(", "fx_sync_cpu_ram_write(", "fx_sync_priority_ram_write(",
 )
 
 

@@ -120,6 +120,7 @@ int main() {
     const uint32_t nor_size = parallel_rom_gpio_boot_capacity();
     const ParallelRomBus parallel = parallel_rom_gpio_bus();
     const SnesRomInfo installed = snes_rom_installed_info({parallel.context, parallel.read});
+    snes_pio_bind_ram(g_ram, RAM_SIZE);
     snes_pio_set_rom_map(installed.map, installed.ram_size);
 
     // FX3 reads the game's FX-visible ROM mapping from the primary QSPI flash
@@ -175,6 +176,8 @@ int main() {
     usb_rom_loader_set_enabled(snes_bus_usb_mode());
 
     while (true) { // core0 loop
+        if (snes_bus_console_mode())
+            snes_pio_priority_poll();
         snes_bus_poll_presence();
         if (!snes_bus_usb_mode())
             usb_rom_loader_set_enabled(false);

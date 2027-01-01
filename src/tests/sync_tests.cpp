@@ -1,5 +1,7 @@
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
+#include <thread>
 
 #include "../platform/rp2350/fx_sync.h"
 #include "../platform/rp2350/qspi_bus.h"
@@ -152,6 +154,43 @@ static void test_legacy_ownership_snapshots() {
                  "stopped synchronized SFR-high read did not acknowledge IRQ");
 }
 
+static void test_native_stop_handoff_race() {
+    TestMemory memory{};
+    memory.rom[0] = 0x00;
+    SuperFx fx;
+    const FxBackend backend = make_test_backend(memory);
+    fx.init(fx3_config, backend);
+    fx_sync_init(fx, backend);
+    std::atomic<bool> stop {false};
+    std::thread core1([&] {
+        while (!stop.load(std::memory_order_acquire)) {
+            if (!fx_sync_core1_service())
+                std::this_thread::yield();
+        }
+    });
+    const auto wait_until = [](auto predicate) {
+        for (uint32_t attempt = 0; attempt < 1000000u; ++attempt) {
+            if (predicate()) return true;
+            std::this_thread::yield();
+        }
+        return false;
+    };
+    for (uint32_t i = 0; i < 4096; ++i) {
+        test_require(fx_sync_priority_cpu_write(0x701E, 0) &&
+                     fx_sync_priority_cpu_write(0x701F, 0), "native start was lost");
+        // STOP publishes the SFR before its ownership CAS. A write here must
+        // either enter the running owner's queue or apply to released state.
+        test_require(wait_until([] { return !(fx_sync_priority_cpu_read(0x7030) & 0x20u); }),
+                     "native STOP did not publish");
+        const uint8_t value = static_cast<uint8_t>(i);
+        test_require(fx_sync_priority_cpu_write(0x7038, value), "native STOP-boundary write was lost");
+        test_require(wait_until([] { return fx_sync_idle(); }), "native STOP ownership did not release");
+        test_require(fx.state().screen_base == value, "native producer raced the STOP handoff");
+    }
+    stop.store(true, std::memory_order_release);
+    core1.join();
+}
+
 int main() {
     TestMemory memory{};
     memory.rom[0] = 0x00;
@@ -170,6 +209,7 @@ int main() {
     test_reset_retry_after_full_queue(fx, memory);
     test_direct_stopped_access(memory);
     test_legacy_ownership_snapshots();
+    test_native_stop_handoff_race();
 
     std::puts("sync_tests: PASS");
     return 0;

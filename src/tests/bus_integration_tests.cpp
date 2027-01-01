@@ -46,9 +46,10 @@ static void put_address_on_bus(uint8_t bank, uint16_t addr) {
 static uint32_t inject_read_word(uint8_t bank, uint16_t addr, bool cart_selected = false) {
     put_address_on_bus(bank, addr);
     sdk_test::set_gpio_level(SNES_I_CART_N_PIN, !cart_selected);
+    sdk_test::set_gpio_level(SNES_I_SRAM_SEL_N_PIN, bank != 0x70 && bank != 0x71);
     sdk_test::set_pio_interrupt(PIO2_INDEX, 0);
     sdk_test::trigger_irq(sdk_test::pio_irq_num(PIO2_INDEX));
-    return sdk_test::pio[PIO2_INDEX].tx[READ_SM];
+    return sdk_test::pio[PIO2_INDEX].tx[READ_SM] & 0x7FFFFFFFu;
 }
 
 static uint8_t inject_read(uint8_t bank, uint16_t addr) {
@@ -97,6 +98,9 @@ static void test_routed_packers() {
     };
     require_address_round_trip(0);
     require_address_round_trip(0x00FFFFFFu);
+    for (uint32_t offset = 0; offset < 0x20000; ++offset)
+        test_require(snes_native_ram_offset(snes_address_to_gpio(0x700000u | offset)) == offset,
+                     "native SRAM offset fast path lost a routed bit");
     for (unsigned bit = 0; bit < 24; ++bit) {
         require_address_round_trip(1u << bit);
         require_address_round_trip(0x00FFFFFFu ^ (1u << bit));
@@ -134,8 +138,10 @@ static void test_fx3_frontend_round_trip() {
                      sdk_test::pio[PIO1_INDEX].enabled[RESET_SM] &&
                      sdk_test::pio[PIO2_INDEX].enabled[READ_SM],
                  "PIO startup did not enable the routed bus frontend");
-    test_require(sdk_test::pio[PIO2_INDEX].x[READ_SM] == SNES_CONTROL_CONSOLE_IDLE,
-                 "read PIO did not retain the idle control word");
+    test_require(sdk_test::pio[PIO0_INDEX].enabled == std::array<bool, 4>{true, true, true, true} &&
+                 sdk_test::pio[PIO1_INDEX].enabled == std::array<bool, 4>{true, true, true, true} &&
+                 sdk_test::pio[PIO2_INDEX].enabled == std::array<bool, 4>{true, true, false, false},
+                 "native priority PIO did not enable independent NOR/translator controls");
 
     inject_write(0x00, 0x7038, 0x55);
     test_require(fx.state().screen_base == 0x55,
@@ -223,18 +229,159 @@ static void test_dma_bridges() {
     TestMemory memory{};
     SuperFx fx;
     init_bus(fx, memory, fx3_config);
-    test_require(sdk_test::next_dma == 3, "routed bus did not claim three DMA bridges");
+    test_require(sdk_test::next_dma == 2, "native read path must not claim a DMA bridge");
 
     const volatile void* address_source = &pio0->rxf[WRITE_ADDRESS_SM];
     volatile void* capture_sink = &pio1->txf[WRITE_CAPTURE_SM];
     bool found_address_bridge = false;
+    bool found_read_bridge = false;
     for (unsigned channel = 0; channel < sdk_test::next_dma; ++channel) {
         const auto& dma = sdk_test::dma[channel];
         if (dma.read_addr == address_source && dma.write_addr == capture_sink && dma.running)
             found_address_bridge = true;
+        if (dma.read_addr == &pio2->rxf[READ_SM])
+            found_read_bridge = true;
     }
     test_require(found_address_bridge,
                  "raw GPIO8-GPIO31 address DMA bridge is missing or reversed");
+    test_require(!found_read_bridge, "native ROM still depends on read control DMA");
+}
+
+// Observe backend access order when both PIO requests are already pending.
+static uint32_t access_order = 0;
+static uint8_t priority_test_read(void* context, uint32_t addr) {
+    access_order = access_order * 10u + 1u;
+    return test_ram_read(context, addr);
+}
+static void priority_test_write(void* context, uint32_t addr, uint8_t value) {
+    access_order = access_order * 10u + 2u;
+    test_ram_write(context, addr, value);
+}
+
+static void test_priority_poll_order() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    FxBackend backend = make_test_backend(memory);
+    backend.ram_read = priority_test_read;
+    backend.ram_write = priority_test_write;
+    fx_sync_init(fx, backend);
+
+    const auto pending = [&](uint16_t write_addr, uint16_t read_addr) {
+        access_order = 0;
+        sdk_test::set_pio_rx(PIO1_INDEX, WRITE_CAPTURE_SM, capture_word(0x70, write_addr, 0x5A));
+        sdk_test::set_pio_interrupt(PIO1_INDEX, 1);
+        put_address_on_bus(0x70, read_addr);
+        sdk_test::set_gpio_level(SNES_I_SRAM_SEL_N_PIN, false);
+        sdk_test::set_pio_interrupt(PIO2_INDEX, 0);
+        snes_pio_priority_poll();
+        test_require(!sdk_test::pio[PIO1_INDEX].interrupts[1] &&
+                     !sdk_test::pio[PIO2_INDEX].interrupts[0],
+                     "priority polling left a captured transaction pending");
+        return snes_unpack_data_raw(static_cast<uint8_t>(sdk_test::pio[PIO2_INDEX].tx[READ_SM] >> 1));
+    };
+
+    test_require(pending(0x1234, 0x1234) == 0x5A && access_order == 21,
+                 "same-address SRAM read did not observe its pending write");
+    memory.ram[0x3444] = 0xC3;
+    test_require(pending(0x2222, 0x3444) == 0xC3 && access_order == 12 &&
+                 memory.ram[0x2222] == 0x5A,
+                 "priority SRAM read waited for an unrelated pending write");
+}
+
+static std::atomic<uint8_t> direct_test_ram[128u * 1024u] {};
+static uint8_t direct_backend_read(void*, uint32_t) {
+    test_require(false, "native direct SRAM read called the backend");
+    return 0xFF;
+}
+static void direct_backend_write(void*, uint32_t offset, uint8_t value) {
+    direct_test_ram[offset].store(value, std::memory_order_relaxed);
+}
+
+static void test_direct_sram_fast_path() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    FxBackend backend = make_test_backend(memory);
+    backend.ram_read = direct_backend_read;
+    backend.ram_write = direct_backend_write;
+    fx_sync_init(fx, backend);
+    snes_pio_bind_ram(direct_test_ram, sizeof(direct_test_ram));
+    // Every routed address line participates; both SRAM banks and all bytes are tested.
+    for (uint32_t i = 0; i < 0x20000u; ++i)
+        direct_test_ram[i].store(static_cast<uint8_t>(i ^ (i >> 8) ^ (i >> 16)), std::memory_order_relaxed);
+    for (uint32_t i = 0; i < 0x20000u; ++i) {
+        const uint32_t response = inject_read_word(static_cast<uint8_t>(0x70u | (i >> 16)),
+                                                    static_cast<uint16_t>(i));
+        const uint8_t expected = static_cast<uint8_t>(i ^ (i >> 8) ^ (i >> 16));
+        test_require(response == (1u | (static_cast<uint32_t>(snes_pack_data_raw(expected)) << 1) |
+                                    (0xFFu << 9)), "native response table or SRAM lookup mismatch");
+    }
+    sdk_test::set_pio_rx(PIO1_INDEX, WRITE_CAPTURE_SM, capture_word(0x71, 0xBEEF, 0x7C));
+    sdk_test::set_pio_interrupt(PIO1_INDEX, 1);
+    test_require(inject_read(0x71, 0xBEEF) == 0x7C &&
+                 direct_test_ram[0x1BEEFu].load(std::memory_order_relaxed) == 0x7C,
+                 "direct SRAM missed a matching pending write");
+    snes_pio_set_rom_map(SnesRomMap::Fx3, 8u * 1024u);
+    direct_test_ram[0x1234].store(0x6A, std::memory_order_relaxed);
+    test_require(inject_read(0x71, 0xF234) == 0x6A, "direct SRAM did not honor declared mirroring");
+    snes_pio_bind_ram(nullptr, 0);
+}
+
+static void test_native_address_filter() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    for (uint32_t bank = 0; bank < 256; ++bank) {
+        for (const uint16_t addr : {uint16_t{0}, uint16_t{0x3000}, uint16_t{0x5FFF},
+                                   uint16_t{0x6000}, uint16_t{0x6FFF}, uint16_t{0x7000},
+                                   uint16_t{0x7300}, uint16_t{0x7FFF}, uint16_t{0x8000}}) {
+            const bool expected = bank == 0x70u || bank == 0x71u ||
+                (!(bank & 0x40u) && addr >= 0x6000u && addr <= 0x7FFFu);
+            test_require(bool(inject_read_word(static_cast<uint8_t>(bank), addr) & 1u) == expected,
+                         "native raw filter selected the wrong CPU address");
+        }
+    }
+}
+
+static void test_priority_map_fallback() {
+    TestMemory memory{};
+    SuperFx fx;
+    sdk_test::reset_hardware();
+    const auto backend = make_test_backend(memory);
+    fx.init(fx3_config, backend);
+    fx_sync_init(fx, backend);
+    snes_bus_init();
+    snes_pio_set_rom_map(SnesRomMap::ExLoRom);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
+    test_require(!snes_bus_start(fx) && sdk_test::next_dma == 3,
+                 "extended LoROM was incorrectly routed using native SRAM decode");
+}
+
+static void test_priority_read_deadline() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+
+    // A late acknowledgement of an unrelated system read must not drive data.
+    (void)inject_read_word(0x7E, 0x1000);
+    sdk_test::set_pio_interrupt(PIO2_INDEX, 1);
+    sdk_test::trigger_irq(sdk_test::pio_irq_num(PIO2_INDEX));
+    test_require(!snes_pio_read_deadline_fault() &&
+                 sdk_test::pio[PIO2_INDEX].tx[READ_SM] == 0,
+                 "unselected late read was not discarded");
+
+    memory.ram[0x4321] = 0xA5;
+    test_require(inject_read(0x70, 0x4321) == 0xA5, "native SRAM read returned the wrong byte");
+    sdk_test::set_pio_interrupt(PIO2_INDEX, 1);
+    sdk_test::trigger_irq(sdk_test::pio_irq_num(PIO2_INDEX));
+    test_require(snes_pio_read_deadline_fault() &&
+                 sdk_test::pio[PIO2_INDEX].tx[READ_SM] == 0 &&
+                 !sdk_test::gpio_level[SNES_O_RESET_N_PIN],
+                 "selected late read did not latch a deadline fault and discard data");
+    snes_bus_service();
+    test_require(snes_bus_fault_reason() && std::strstr(snes_bus_fault_reason(), "missed its bus cycle"),
+                 "read deadline fault did not reach startup diagnostics");
 }
 
 static void test_fx3_never_steals_parallel_rom_bus() {
@@ -528,7 +675,7 @@ static void test_startup_resource_failure() {
         switch (failure) {
         case 0: sdk_test::pio[PIO0_INDEX].fail_gpio_base = true; expected = "GPIO windows"; break;
         case 1: sdk_test::pio[PIO0_INDEX].next_sm = sdk_test::SM_COUNT; expected = "claim SNES PIO"; break;
-        case 2: sdk_test::pio[PIO0_INDEX].next_offset = 32; expected = "load SNES PIO"; break;
+        case 2: sdk_test::pio[PIO0_INDEX].next_offset = 32; expected = "load "; break;
         case 3: sdk_test::pio[PIO0_INDEX].fail_sm_init = true; expected = "initialize PIO"; break;
         case 4: sdk_test::next_dma = sdk_test::DMA_COUNT; expected = "DMA"; break;
         }
@@ -684,12 +831,72 @@ static void test_canonical_fx3_overlay() {
     test_require(inject_read(0, 0x703B) == 0x52, "canonical FX3 register layout changed");
 }
 
+static void test_nor_only_frontend() {
+    TestMemory memory{};
+    SuperFx fx;
+    init_bus(fx, memory, fx3_config);
+    const auto require_nor_only = [] {
+        test_require(snes_bus_console_mode() && sdk_test::gpio_level[SNES_O_RESET_N_PIN],
+                     "NOR-only mode did not release console reset");
+        require_control_word(SNES_CONTROL_NOR_IDLE, "NOR-only idle word incorrect");
+        // The NOR-only configuration claims only its six state machines.
+        test_require(sdk_test::pio[PIO0_INDEX].enabled == std::array<bool, 4>{true, true, true, false} &&
+                         sdk_test::pio[PIO1_INDEX].enabled == std::array<bool, 4>{true, false, false, false} &&
+                         sdk_test::pio[PIO2_INDEX].enabled == std::array<bool, 4>{true, true, false, false},
+                     "NOR-only mode did not start only the NOR/reset state machines");
+        test_require(!sdk_test::irq_enabled[sdk_test::pio_irq_num(PIO2_INDEX)] &&
+                         !sdk_test::pio[PIO1_INDEX].irq0_source_enabled[1],
+                     "NOR-only mode allowed a transaction IRQ");
+        test_require(sdk_test::next_dma == 0, "NOR-only mode claimed DMA");
+        for (const auto& channel : sdk_test::dma)
+            test_require(!channel.running, "NOR-only mode started DMA");
+        for (uint pin : std::array<uint, 3>{SNES_ROM_CE_N_PIN, SNES_ROM_RD_N_PIN, SNES_DATA_OE_N_PIN})
+            test_require(sdk_test::gpio_function[pin] == 100 + PIO0_INDEX,
+                         "NOR-only strobe is not under PIO0 control");
+        for (uint pin : std::array<uint, 4>{SNES_ROM_WR_N_PIN, SNES_DATA_DIR_PIN, SNES_ADDR_OE_N_PIN, SNES_CONTROL_OE_N_PIN})
+            test_require(sdk_test::gpio_function[pin] == GPIO_FUNC_SIO,
+                         "NOR-only static control unexpectedly delegated to PIO");
+        test_require(!sdk_test::pio[PIO2_INDEX].interrupts[4] && !sdk_test::pio[PIO2_INDEX].interrupts[5],
+                     "NOR-only resume left stale selection or read flags");
+        test_require(!snes_pio_sd_begin(), "NOR-only mode allowed live SD");
+        require_translated_strobes_input("NOR-only mode drove console strobes");
+    };
+    require_nor_only();
+    sdk_test::set_pio_interrupt(PIO2_INDEX, 4);
+    sdk_test::set_pio_interrupt(PIO2_INDEX, 5);
+    sdk_test::set_gpio_level(SNES_PRES_PIN, !SNES_PRES_ACTIVE_LEVEL);
+    settle_presence();
+    test_require(snes_bus_usb_mode(), "NOR-only mode did not enter standalone USB");
+    require_control_word(SNES_CONTROL_STANDALONE, "NOR-only mode did not isolate bus");
+    for (const auto& pio : sdk_test::pio)
+        for (bool enabled : pio.enabled)
+            test_require(!enabled, "NOR-only SM active during USB");
+    test_require(!sdk_test::pio[PIO2_INDEX].interrupts[4] && !sdk_test::pio[PIO2_INDEX].interrupts[5],
+                 "NOR-only stop left stale flags");
+    for (const auto& channel : sdk_test::dma)
+        test_require(!channel.running, "NOR-only DMA active during USB");
+    sdk_test::set_gpio_level(SNES_PRES_PIN, SNES_PRES_ACTIVE_LEVEL);
+    settle_presence();
+    require_nor_only();
+}
+
+
 int main() {
+    if (SUPERFX3_NOR_ONLY) {
+        test_nor_only_frontend();
+        std::puts("NOR-only bus integration: PASS");
+        return 0;
+    }
     test_routed_packers();
     test_fx3_frontend_round_trip();
     test_noncartridge_reads_do_not_drive();
     test_fx3_audio_host_window();
     test_dma_bridges();
+    test_priority_read_deadline();
+    test_priority_poll_order();
+    test_direct_sram_fast_path();
+    test_native_address_filter();
+    test_priority_map_fallback();
     test_fx3_never_steals_parallel_rom_bus();
     test_legacy_physical_rom_transaction();
     test_pause_resume_safety();

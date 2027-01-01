@@ -21,6 +21,10 @@ pico_board_cmake_set(PICO_PLATFORM, rp2350)
 // For board detection
 #define SNES_FX3
 
+#ifndef SUPERFX3_NOR_ONLY
+#define SUPERFX3_NOR_ONLY 0
+#endif
+
 // --- RP2350 VARIANT ---
 
 // RP2350B SC1510-A4, 80-pin package with GPIO0-GPIO47.
@@ -81,16 +85,15 @@ pico_board_cmake_set(PICO_PLATFORM, rp2350)
 
 // --- TRANSLATED CONTROL BUS ---
 
-// I_* signals are received from the console-side control translator when
-// /C_OE is enabled. All are input-only except /I_RST, which also drives
-// the local NOR reset while the control translator is disabled.
+// GPIO33-GPIO36 receive translated control; GPIO37 receives the SRAM decoder.
+// /I_RST also drives NOR reset while the control translator is disabled.
 #define SNES_I_CONTROL_BASE 33
 #define SNES_I_CONTROL_COUNT 5
 #define SNES_I_CART_N_PIN  33
 #define SNES_I_RD_N_PIN    34
 #define SNES_I_WR_N_PIN    35
 #define SNES_I_RESET_N_PIN 36
-#define SNES_I_CLK_PIN     37
+#define SNES_I_SRAM_SEL_N_PIN 37
 
 // O_* signals feed the open-drain 74LVC2G07 output path.
 #define SNES_O_IRQ_N_PIN   38
@@ -127,6 +130,7 @@ pico_board_cmake_set(PICO_PLATFORM, rp2350)
 // Bit order: /RD, /WR, /ROM_CE, /A_OE, /C_OE, D_DIR, /D_OE.
 #define SNES_CONTROL_CONSOLE_IDLE 0x07
 #define SNES_CONTROL_DIRECT_READ  0x22
+#define SNES_CONTROL_NOR_IDLE     0x67
 #define SNES_CONTROL_SERVICE_READ 0x27
 #define SNES_CONTROL_BUS_ISOLATED 0x4F
 #define SNES_CONTROL_ROM_READ     0x4A

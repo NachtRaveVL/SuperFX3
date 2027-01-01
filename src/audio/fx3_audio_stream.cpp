@@ -39,7 +39,7 @@ std::atomic<uint32_t> g_command_write {0};
 std::atomic<bool> g_reset_requested {false};
 critical_section_t g_page_gate;
 bool g_page_gate_initialized = false;
-uint32_t g_spc_credit = 7u * SPC_SEGMENT_BYTES;
+std::atomic<uint32_t> g_spc_credit {7u * SPC_SEGMENT_BYTES};
 
 static_assert((fx3_audio::FIFO_SIZE & FIFO_MASK) == 0, "Audio FIFO must be a power of two.");
 static_assert(fx3_audio::HDMA_PAGE_SIZE >= 63u * 5u + 1u,
@@ -55,17 +55,19 @@ enum class PageState : uint8_t {
 
 /// Immutable DMA page until the host releases ownership.
 struct HdmaPage {
-    alignas(4) uint8_t data[fx3_audio::HDMA_PAGE_SIZE];
+    alignas(4) std::atomic<uint8_t> data[fx3_audio::HDMA_PAGE_SIZE] {};
     std::atomic<uint8_t> state {static_cast<uint8_t>(PageState::Free)};
     uint8_t first_sequence = 0;
     uint8_t packets = 0;
     uint32_t generation = 0;
+    std::atomic<uint32_t> epoch {0};
 };
 
 alignas(4) uint8_t g_fifo[fx3_audio::FIFO_SIZE];
 HdmaPage g_pages[fx3_audio::HDMA_PAGE_COUNT];
 Fx3AudioSource g_source {};
-std::atomic<uint8_t> g_offered_page {fx3_audio::NO_PAGE};
+// One publication keeps the page and its sequence metadata coherent without a read lock.
+std::atomic<uint32_t> g_offer {fx3_audio::NO_PAGE};
 std::atomic<uint8_t> g_active_page {fx3_audio::NO_PAGE};
 std::atomic<uint32_t> g_counters[fx3_audio::CounterCount] {};
 uint32_t g_fifo_read = 0;
@@ -101,7 +103,7 @@ void close_source() {
 
 void clear_pages() {
     critical_section_enter_blocking(&g_page_gate);
-    g_offered_page.store(fx3_audio::NO_PAGE, std::memory_order_release);
+    g_offer.store(fx3_audio::NO_PAGE, std::memory_order_release);
     // ACTIVE stays immutable until the host releases it at VBlank, even on error.
     for (HdmaPage& page : g_pages) {
         if (page.state.load(std::memory_order_relaxed) !=
@@ -141,7 +143,7 @@ void stop() {
 
 void refresh_offer() {
     critical_section_enter_blocking(&g_page_gate);
-    if (g_offered_page.load(std::memory_order_acquire) != fx3_audio::NO_PAGE) {
+    if (g_offer.load(std::memory_order_acquire) != fx3_audio::NO_PAGE) {
         critical_section_exit(&g_page_gate);
         return;
     }
@@ -157,11 +159,13 @@ void refresh_offer() {
         }
     }
 
-    uint8_t expected = fx3_audio::NO_PAGE;
-    if (selected != fx3_audio::NO_PAGE)
-        g_offered_page.compare_exchange_strong(expected, selected,
-                                                std::memory_order_release,
-                                                std::memory_order_relaxed);
+    if (selected != fx3_audio::NO_PAGE) {
+        const HdmaPage& page = g_pages[selected];
+        g_offer.store(static_cast<uint32_t>(selected) |
+                      (static_cast<uint32_t>(page.first_sequence) << 8) |
+                      (static_cast<uint32_t>(page.packets) << 16),
+                      std::memory_order_release);
+    }
     critical_section_exit(&g_page_gate);
 }
 
@@ -173,18 +177,19 @@ void __not_in_flash_func(release_active_page)() {
                                     std::memory_order_release);
 }
 
-uint8_t __not_in_flash_func(offered_page)() {
-    const uint8_t page = g_offered_page.load(std::memory_order_acquire);
-    const Fx3AudioStatus status = static_cast<Fx3AudioStatus>(
-        g_status.load(std::memory_order_acquire));
-    if (page >= fx3_audio::HDMA_PAGE_COUNT ||
+uint32_t __not_in_flash_func(offered_descriptor)() {
+    const uint32_t offer = g_offer.load(std::memory_order_acquire);
+    const Fx3AudioStatus status = static_cast<Fx3AudioStatus>(g_status.load(std::memory_order_acquire));
+    if (static_cast<uint8_t>(offer) >= fx3_audio::HDMA_PAGE_COUNT ||
         (status != Fx3AudioStatus::Priming && status != Fx3AudioStatus::Playing &&
          status != Fx3AudioStatus::Draining && status != Fx3AudioStatus::Underrun) ||
-        g_pages[page].state.load(std::memory_order_acquire) !=
-            static_cast<uint8_t>(PageState::Ready) ||
-        g_spc_credit < static_cast<uint32_t>(g_pages[page].packets) * PACKET_SIZE)
+        g_spc_credit.load(std::memory_order_acquire) < (offer >> 16) * PACKET_SIZE)
         return fx3_audio::NO_PAGE;
-    return page;
+    return offer;
+}
+
+uint8_t __not_in_flash_func(offered_page)() {
+    return static_cast<uint8_t>(offered_descriptor());
 }
 
 bool __not_in_flash_func(claim_page)(uint8_t page_index) {
@@ -207,17 +212,16 @@ bool __not_in_flash_func(claim_page)(uint8_t page_index) {
         return false;
     }
 
-    uint8_t expected_page = page_index;
-    g_offered_page.compare_exchange_strong(expected_page, fx3_audio::NO_PAGE,
-                                            std::memory_order_acq_rel,
-                                            std::memory_order_relaxed);
+    g_offer.store(fx3_audio::NO_PAGE, std::memory_order_release);
     const uint8_t previous = g_active_page.exchange(page_index, std::memory_order_acq_rel);
     if (previous < fx3_audio::HDMA_PAGE_COUNT && previous != page_index)
         g_pages[previous].state.store(static_cast<uint8_t>(PageState::Free),
                                       std::memory_order_release);
     g_counters[fx3_audio::StreamPacketsSent].fetch_add(
         g_pages[page_index].packets, std::memory_order_relaxed);
-    g_spc_credit -= static_cast<uint32_t>(g_pages[page_index].packets) * PACKET_SIZE;
+    g_spc_credit.store(g_spc_credit.load(std::memory_order_relaxed) -
+                       static_cast<uint32_t>(g_pages[page_index].packets) * PACKET_SIZE,
+                       std::memory_order_release);
     critical_section_exit(&g_page_gate);
     return true;
 }
@@ -339,6 +343,7 @@ bool build_page() {
     }
 
     HdmaPage& page = g_pages[selected];
+    page.epoch.fetch_add(1, std::memory_order_relaxed);
     page.first_sequence = g_packet_sequence;
     page.packets = packets;
     page.generation = g_page_generation++;
@@ -356,18 +361,21 @@ bool build_page() {
             line_accumulator = static_cast<uint16_t>(line_accumulator - packets);
             ++lines;
         }
-        page.data[offset++] = lines;
+        page.data[offset++].store(lines, std::memory_order_relaxed);
         if (silence) {
-            page.data[offset] = 0;
-            page.data[offset + 1u] = 0;
-            page.data[offset + 2u] = 0;
+            page.data[offset].store(0, std::memory_order_relaxed);
+            page.data[offset + 1u].store(0, std::memory_order_relaxed);
+            page.data[offset + 2u].store(0, std::memory_order_relaxed);
         } else {
-            fifo_pop(&page.data[offset], PACKET_SIZE);
+            uint8_t packet_data[PACKET_SIZE];
+            fifo_pop(packet_data, PACKET_SIZE);
+            for (uint32_t i = 0; i < PACKET_SIZE; ++i)
+                page.data[offset + i].store(packet_data[i], std::memory_order_relaxed);
         }
         offset += PACKET_SIZE;
-        page.data[offset++] = g_packet_sequence++;
+        page.data[offset++].store(g_packet_sequence++, std::memory_order_relaxed);
     }
-    page.data[offset] = 0;
+    page.data[offset].store(0, std::memory_order_relaxed);
     page.state.store(static_cast<uint8_t>(PageState::Ready), std::memory_order_release);
     g_counters[fx3_audio::HdmaPagesBuilt].fetch_add(1, std::memory_order_relaxed);
     refresh_offer();
@@ -516,7 +524,7 @@ void fx3_audio_init(const Fx3AudioSource& source) {
     g_command_write.store(0, std::memory_order_relaxed);
     g_reset_requested.store(false, std::memory_order_relaxed);
     g_active_page.store(fx3_audio::NO_PAGE, std::memory_order_relaxed);
-    g_spc_credit = 7u * SPC_SEGMENT_BYTES;
+    g_spc_credit.store(7u * SPC_SEGMENT_BYTES, std::memory_order_relaxed);
     close_source();
     g_source = source;
     for (HdmaPage& page : g_pages)
@@ -572,22 +580,15 @@ uint8_t __not_in_flash_func(fx3_audio_host_read)(uint16_t address) {
             return g_error.load(std::memory_order_acquire);
         case fx3_audio::SpcLevel:
             return g_spc_level.load(std::memory_order_acquire);
-        case fx3_audio::HdmaPage: {
-            critical_section_enter_blocking(&g_page_gate);
-            const uint8_t page = offered_page();
-            critical_section_exit(&g_page_gate);
-            return page;
-        }
+        case fx3_audio::HdmaPage:
+            return offered_page();
         case fx3_audio::HdmaSequence:
         case fx3_audio::HdmaLastSequence: {
-            critical_section_enter_blocking(&g_page_gate);
-            const uint8_t page = offered_page();
-            const uint8_t sequence = page < fx3_audio::HDMA_PAGE_COUNT ?
-                static_cast<uint8_t>(g_pages[page].first_sequence +
-                    (offset == fx3_audio::HdmaLastSequence ? g_pages[page].packets - 1u : 0u)) :
-                fx3_audio::NO_PAGE;
-            critical_section_exit(&g_page_gate);
-            return sequence;
+            const uint32_t offer = offered_descriptor();
+            if (static_cast<uint8_t>(offer) >= fx3_audio::HDMA_PAGE_COUNT)
+                return fx3_audio::NO_PAGE;
+            return static_cast<uint8_t>((offer >> 8) +
+                (offset == fx3_audio::HdmaLastSequence ? (offer >> 16) - 1u : 0u));
         }
         default:
             if (offset >= fx3_audio::CounterBase)
@@ -626,10 +627,9 @@ void __not_in_flash_func(fx3_audio_host_write)(uint16_t address, uint8_t value) 
             break;
         case fx3_audio::SpcLevel:
             g_spc_level.store(value > 8 ? 8 : value, std::memory_order_release);
-            critical_section_enter_blocking(&g_page_gate);
             // Leave one segment free for a partially written/decoding block.
-            g_spc_credit = value >= 7 ? 0u : (7u - value) * SPC_SEGMENT_BYTES;
-            critical_section_exit(&g_page_gate);
+            g_spc_credit.store(value >= 7 ? 0u : (7u - value) * SPC_SEGMENT_BYTES,
+                               std::memory_order_release);
             break;
         case fx3_audio::HdmaPage:
             if (!claim_page(value)) {
@@ -651,12 +651,15 @@ uint8_t __not_in_flash_func(fx3_audio_hdma_read)(uint16_t address) {
     const uint16_t relative = static_cast<uint16_t>(address - fx3_audio::HDMA_BASE);
     const uint8_t page_index = static_cast<uint8_t>(relative / fx3_audio::HDMA_PAGE_SIZE);
     const uint16_t page_offset = static_cast<uint16_t>(relative % fx3_audio::HDMA_PAGE_SIZE);
-    critical_section_enter_blocking(&g_page_gate);
-    const uint8_t state = g_pages[page_index].state.load(std::memory_order_acquire);
-    uint8_t value = 0;
-    if (state == static_cast<uint8_t>(PageState::Ready) ||
-        state == static_cast<uint8_t>(PageState::Active))
-        value = g_pages[page_index].data[page_offset];
-    critical_section_exit(&g_page_gate);
-    return value;
+    const HdmaPage& page = g_pages[page_index];
+    const uint32_t epoch = page.epoch.load(std::memory_order_acquire);
+    const uint8_t state = page.state.load(std::memory_order_acquire);
+    // The host alone releases ACTIVE. READY can be withdrawn by a stream reset.
+    if (state == static_cast<uint8_t>(PageState::Active))
+        return page.data[page_offset].load(std::memory_order_relaxed);
+    if (state != static_cast<uint8_t>(PageState::Ready))
+        return 0;
+    const uint8_t value = page.data[page_offset].load(std::memory_order_relaxed);
+    return page.state.load(std::memory_order_acquire) == state &&
+           page.epoch.load(std::memory_order_relaxed) == epoch ? value : 0;
 }

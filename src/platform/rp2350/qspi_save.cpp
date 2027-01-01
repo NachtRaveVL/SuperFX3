@@ -85,6 +85,8 @@ void save_snapshot(void*) {
 }
 
 void qspi_save_init(std::atomic<uint8_t>* ram, bool enabled) {
+    // Bring-up has no emulated RAM service; never commit an untested snapshot.
+    enabled = enabled && !SUPERFX3_NOR_ONLY;
     g_ram = ram;
     g_enabled = enabled;
     g_have_save = enabled && fx3_save::restore_atomic(flash(), ram, fx3_save::PAYLOAD_SIZE);
@@ -95,7 +97,7 @@ void qspi_save_init(std::atomic<uint8_t>* ram, bool enabled) {
 }
 
 void qspi_save_set_enabled(bool enabled) {
-    g_enabled = enabled;
+    g_enabled = enabled && !SUPERFX3_NOR_ONLY;
     g_last_usb = snes_bus_usb_mode();
     g_last_reset = snes_bus_console_mode() && !gpio_get(SNES_I_RESET_N_PIN);
     g_ok = true;

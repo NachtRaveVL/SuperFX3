@@ -104,6 +104,7 @@ build_core_test() {
 
 build_sync_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
+        -DSDK_TEST_THREADED_CRITICAL_SECTIONS -pthread \
         tests/sync_tests.cpp "${CORE_SOURCES[@]}" platform/rp2350/fx_sync.cpp \
         -o "$BUILD/sync_tests"
 }
@@ -111,10 +112,10 @@ build_sync_tests() {
 
 build_bus_integration_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        tests/bus_integration_tests.cpp "${CORE_SOURCES[@]}" platform/rp2350/fx_sync.cpp \
+        "$@" tests/bus_integration_tests.cpp "${CORE_SOURCES[@]}" platform/rp2350/fx_sync.cpp \
         platform/rp2350/snes_bus.cpp platform/rp2350/snes_pio.cpp \
         audio/fx3_audio_stream.cpp video/fx3_video_stream.cpp storage/snes_rom_layout.cpp \
-        platform/rp2350/qspi_bus.cpp -o "$BUILD/bus_integration_tests"
+        platform/rp2350/qspi_bus.cpp -o "$BUILD/${BUS_TEST_OUTPUT:-bus_integration_tests}"
 }
 
 build_video_stream_tests() {
@@ -179,9 +180,9 @@ build_save_journal_tests() {
 
 build_qspi_save_integration_tests() {
     "$CXX" "${COMMON_FLAGS[@]}" "${TEST_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        -DSDK_TEST_FLASH_EMULATION tests/qspi_save_integration_tests.cpp \
+        -DSDK_TEST_FLASH_EMULATION "$@" tests/qspi_save_integration_tests.cpp \
         platform/rp2350/qspi_save.cpp platform/rp2350/qspi_bus.cpp storage/fx3_save_journal.cpp \
-        tests/stubs/isolated_hardware.cpp -o "$BUILD/qspi_save_integration_tests"
+        tests/stubs/isolated_hardware.cpp -o "$BUILD/${SAVE_TEST_OUTPUT:-qspi_save_integration_tests}"
 }
 
 build_save_stop_tests() {
@@ -238,7 +239,7 @@ build_snes_rom_installer_tests() {
 
 build_production_stub() {
     "$CXX" "${COMMON_FLAGS[@]}" "${PICO_INCLUDES[@]}" \
-        "${PRODUCTION_SOURCES[@]}" -o "$BUILD/superfx3_stub_link"
+        "$@" "${PRODUCTION_SOURCES[@]}" -o "$BUILD/${PRODUCTION_TEST_OUTPUT:-superfx3_stub_link}"
 }
 
 build_production_stub_aot() {
@@ -285,6 +286,8 @@ run_stage "CXX architectural_tests" build_core_test architectural_tests
 run_stage "RUN architectural_tests" "$BUILD/architectural_tests"
 run_stage "CXX bus_integration_tests" build_bus_integration_tests
 run_stage "RUN bus_integration_tests" "$BUILD/bus_integration_tests"
+BUS_TEST_OUTPUT=nor_only_bus_tests run_stage "CXX NOR-only bus integration" build_bus_integration_tests -DSUPERFX3_NOR_ONLY=1
+run_stage "RUN NOR-only bus integration" "$BUILD/nor_only_bus_tests"
 run_stage "CXX video_stream_tests" build_video_stream_tests
 run_stage "RUN video_stream_tests" "$BUILD/video_stream_tests"
 run_stage "CXX video_sync_tests" build_video_sync_tests
@@ -322,6 +325,8 @@ run_stage "CXX save_journal_tests" build_save_journal_tests
 run_stage "RUN save_journal_tests" "$BUILD/save_journal_tests"
 run_stage "CXX QSPI save integration" build_qspi_save_integration_tests
 run_stage "RUN QSPI save integration" "$BUILD/qspi_save_integration_tests"
+SAVE_TEST_OUTPUT=nor_only_save_tests run_stage "CXX NOR-only save protection" build_qspi_save_integration_tests -DSUPERFX3_NOR_ONLY=1
+run_stage "RUN NOR-only save protection" "$BUILD/nor_only_save_tests"
 run_stage "CXX SAVE_AND_STOP integration" build_save_stop_tests
 run_stage "RUN SAVE_AND_STOP integration" "$BUILD/save_stop_tests"
 run_stage "CXX parallel NOR GPIO timing" build_parallel_rom_gpio_tests
@@ -346,6 +351,7 @@ run_stage "RUN ROM write protection" "$BUILD/rom_write_protection_tests"
 echo
 echo "== Full production strict stub link =="
 run_stage "CXX production stub link" build_production_stub
+PRODUCTION_TEST_OUTPUT=nor_only_stub_link run_stage "CXX NOR-only stub link" build_production_stub -DSUPERFX3_NOR_ONLY=1
 run_stage "CXX AOT production link" build_production_stub_aot
 
 echo

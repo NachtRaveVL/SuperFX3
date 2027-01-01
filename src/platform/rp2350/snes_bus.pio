@@ -41,11 +41,14 @@
 ;   bits  0-7  = raw GPIO40-GPIO47 data
 ;   bits  8-31 = raw GPIO8-GPIO31 address
 .program snes_write_capture
+.in 8
 .wrap_target
     wait 0 gpio 35
-    mov isr, null
-    in pins, 8
-    mov y, isr
+write_sample:
+    mov y, pins
+    jmp pin write_complete
+    jmp write_sample
+write_complete:
     pull block
     mov isr, osr
     in y, 8
@@ -105,4 +108,142 @@ snes_read_wait_release:
     mov isr, x
     push block
     jmp snes_read_loop
+.wrap
+
+; PIO2: selection can start NOR access before /I_RD falls.
+.program snes_nor_select
+.wrap_target
+    wait 0 gpio 33
+    irq 4
+    wait 1 gpio 33
+    irq clear 4
+.wrap
+
+; PIO2: qualified read level, rejecting reset or write overlap.
+; GPIO33-36 = /CART, /RD, /WR, /RST.
+.program snes_nor_read
+.in 4
+    set y, 12
+.wrap_target
+snes_nor_sample:
+    mov x, pins
+    jmp x!=y snes_nor_inactive
+    irq 5
+    jmp snes_nor_sample
+snes_nor_inactive:
+    irq clear 5
+.wrap
+
+; PIO0: mirror the PIO2 selection/read flags without CPU or DMA.
+.program snes_nor_ce
+.mov_status irq prev set 4
+.wrap_target
+    mov pins, ~status
+.wrap
+
+; Two state machines independently drive /ROM_OE and /D_OE.
+.program snes_nor_output
+.mov_status irq prev set 5
+.wrap_target
+    mov pins, ~status
+.wrap
+
+; PIO1: preselect NOR before RD, but never select the native SRAM banks.
+.program snes_priority_select
+.in 1
+.wrap_target
+priority_select:
+    mov x, pins
+    jmp !x priority_cart
+    jmp priority_unselected
+priority_cart:
+    jmp pin priority_selected
+priority_unselected:
+    irq clear 4
+    jmp priority_select
+priority_selected:
+    irq 4
+.wrap
+
+; PIO0 sees PIO1's early select flag; no FIFO or DMA on this path.
+.program snes_priority_ce
+.mov_status irq next set 4
+.wrap_target
+    mov pins, ~status
+.wrap
+
+; PIO0: disable the data translator while changing direction.
+.program snes_priority_data
+.mov_status irq prev set 6
+.wrap_target
+priority_input:
+    mov x, status
+    jmp !x priority_input
+    set pins, 2 [1]
+    set pins, 3
+    ; The status recheck already supplies direction-to-enable guard cycles.
+    mov x, status
+    jmp !x priority_release
+    set pins, 1
+priority_drive:
+    mov x, status
+    jmp !x priority_release
+    jmp priority_drive
+priority_release:
+    set pins, 3 [1]
+    set pins, 2 [1]
+    set pins, 0
+.wrap
+
+; PIO2: never let a CPU response or a full FIFO block NOR selection.
+.program snes_priority_route
+.in 5
+    set y, 28
+.wrap_target
+priority_read:
+    wait 0 gpio 34
+    mov x, pins
+    jmp x!=y priority_service
+    irq 6 [3]
+priority_nor_active:
+    mov x, pins
+    jmp x!=y priority_nor_release
+    irq 5
+    jmp priority_nor_active
+priority_nor_release:
+    irq clear 5 [1]
+    irq clear 6
+    jmp priority_rearm
+priority_service:
+    irq 7
+priority_rearm:
+    wait 1 gpio 34
+.wrap
+
+; PIO2: independent CPU-serviced reads. The response includes eight drive
+; bits followed by eight zero release bits; no extra direction setup is needed.
+.program snes_priority_read
+.wrap_target
+priority_service:
+    wait 1 irq 7
+    irq 0
+    set x, 0
+priority_poll:
+    jmp pin priority_late
+    pull noblock
+    mov x, osr
+    jmp !x priority_poll
+    out x, 1
+    jmp !x priority_wait
+    out pins, 8
+    jmp pin priority_late
+    irq 6
+    out pindirs, 8
+priority_wait:
+    wait 1 gpio 34
+    irq clear 6
+    out pindirs, 8
+    jmp priority_service
+priority_late:
+    irq wait 1
 .wrap

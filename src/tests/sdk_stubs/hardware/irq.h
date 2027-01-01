@@ -14,3 +14,5 @@ inline void irq_remove_handler(uint irq, irq_handler_t handler) {
     if (sdk_test::irq_handler.at(irq) == handler)
         sdk_test::irq_handler.at(irq) = nullptr;
 }
+
+inline void irq_set_priority(uint, uint) {}

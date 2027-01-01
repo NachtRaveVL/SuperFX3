@@ -53,8 +53,19 @@ static std::atomic<uint32_t> g_command_read {0};
 static std::atomic<bool> g_command_overflow {false};
 
 static critical_section_t g_state_gate;
-static std::atomic<bool> g_core1_owns_fx {false};
-static std::atomic<bool> g_video_owns_ram {false};
+static constexpr uint32_t FX_OWNER_CORE1 = 1u << 0;                   ///< Core 1 owns GSU state.
+static constexpr uint32_t FX_OWNER_PRODUCER = 1u << 1;                ///< Native CPU write in progress.
+static constexpr uint32_t FX_OWNER_VIDEO = 1u << 2;                   ///< Video owns upper shared RAM.
+static constexpr uint32_t FX_OWNER_EPOCH = 1u << 3;                   ///< Invalidates a concurrent STOP handoff.
+static std::atomic<uint32_t> g_owner {0};
+
+static __force_inline bool fx_sync_core1_owned(std::memory_order order) {
+    return (g_owner.load(order) & FX_OWNER_CORE1) != 0;
+}
+
+static __force_inline bool fx_sync_video_owned(std::memory_order order) {
+    return (g_owner.load(order) & FX_OWNER_VIDEO) != 0;
+}
 static std::atomic<bool> g_irq_clear_pending {false};
 static std::atomic<uint32_t> g_runtime_snapshot {0};
 static std::atomic<uint32_t> g_access_snapshot {FX_SYNC_ACCESS_ROM | FX_SYNC_ACCESS_RAM};
@@ -180,8 +191,7 @@ void fx_sync_init(SuperFx& fx, const FxBackend& backend) {
 
     critical_section_init(&g_state_gate);
 
-    g_core1_owns_fx.store(false, std::memory_order_relaxed);
-    g_video_owns_ram.store(false, std::memory_order_relaxed);
+    g_owner.store(0, std::memory_order_relaxed);
     g_irq_clear_pending.store(false, std::memory_order_relaxed);
     g_sd_reset.store(false, std::memory_order_relaxed);
 
@@ -189,7 +199,7 @@ void fx_sync_init(SuperFx& fx, const FxBackend& backend) {
 }
 
 bool fx_sync_core1_service() {
-    if (!g_core1_owns_fx.load(std::memory_order_acquire))
+    if (!fx_sync_core1_owned(std::memory_order_acquire))
         return false;
 
     // SFR-high reads clear IRQ at the next core-1 instruction boundary without consuming queue space.
@@ -235,16 +245,20 @@ bool fx_sync_core1_service() {
     fx_sync_publish_state();
 
     if (!g_fx->running()) {
-        // The gate closes the ownership handoff race: core 0 cannot decide to
-        // queue a command at the same time core 1 decides to release state_.
+        // The gate serializes legacy ownership changes; the epoch CAS below
+        // independently protects native writes without stalling Core 0.
         fx_sync_lock_state();
 
+        // Snapshot before checking the queue. A completed native producer changes
+        // the epoch, even if its busy bit was already cleared before this CAS.
+        uint32_t owner = g_owner.load(std::memory_order_acquire);
         const bool commands_pending = g_command_read.load(std::memory_order_acquire) !=
                                       g_command_write.load(std::memory_order_acquire);
         const bool irq_clear_pending = g_irq_clear_pending.load(std::memory_order_acquire);
 
-        if (!commands_pending && !irq_clear_pending)
-            g_core1_owns_fx.store(false, std::memory_order_release);
+        if (!commands_pending && !irq_clear_pending && !(owner & FX_OWNER_PRODUCER))
+            g_owner.compare_exchange_strong(owner, owner & ~FX_OWNER_CORE1,
+                                            std::memory_order_acq_rel, std::memory_order_relaxed);
 
         fx_sync_unlock_state();
     }
@@ -267,7 +281,7 @@ uint8_t __not_in_flash_func(fx_sync_cpu_read)(uint16_t addr) {
 
     fx_sync_lock_state();
 
-    if (!g_core1_owns_fx.load(std::memory_order_relaxed)) {
+    if (!fx_sync_core1_owned(std::memory_order_relaxed)) {
         const uint8_t value = g_fx->cpu_read(external_addr);
         fx_sync_publish_state();
         fx_sync_unlock_state();
@@ -312,7 +326,7 @@ uint8_t __not_in_flash_func(fx_sync_cpu_read)(uint16_t addr) {
 
             fx_sync_lock_state();
 
-            if (!g_core1_owns_fx.load(std::memory_order_relaxed)) {
+            if (!fx_sync_core1_owned(std::memory_order_relaxed)) {
                 g_fx->cpu_read(0x3031);
                 g_irq_clear_pending.store(false, std::memory_order_release);
                 fx_sync_publish_state();
@@ -333,7 +347,7 @@ uint8_t __not_in_flash_func(fx_sync_cpu_read)(uint16_t addr) {
         // once so ordinary stopped-state registers do not unnecessarily appear as open bus.
         fx_sync_lock_state();
 
-        if (!g_core1_owns_fx.load(std::memory_order_relaxed)) {
+        if (!fx_sync_core1_owned(std::memory_order_relaxed)) {
             const uint8_t value = g_fx->cpu_read(external_addr);
             fx_sync_publish_state();
 
@@ -349,15 +363,32 @@ uint8_t __not_in_flash_func(fx_sync_cpu_read)(uint16_t addr) {
     return 0xFF;
 }
 
+uint8_t __not_in_flash_func(fx_sync_priority_cpu_read)(uint16_t addr) {
+    // Only core 0 can transfer stopped state to core 1. Acquiring false
+    // therefore grants a stable stopped-state read without a cross-core gate.
+    const uint16_t canonical = static_cast<uint16_t>(0x3000u | (addr & 0x03FFu));
+    if ((addr & 0x0300u) == 0x0300u)
+        return 0xFF;
+    const uint32_t snapshot = g_runtime_snapshot.load(std::memory_order_acquire);
+    if (canonical == 0x3030u) return static_cast<uint8_t>(snapshot >> 16);
+    if (canonical == 0x3031u) return static_cast<uint8_t>(snapshot >> 24);
+    if (canonical == 0x303Bu) return 0x52;
+    if (canonical == 0x301Eu) return static_cast<uint8_t>(snapshot);
+    if (canonical == 0x301Fu) return static_cast<uint8_t>(snapshot >> 8);
+    if (!fx_sync_core1_owned(std::memory_order_acquire))
+        return g_fx->cpu_read(addr);
+    return 0xFF;
+}
+
 bool __not_in_flash_func(fx_sync_cpu_write)(uint16_t addr, uint8_t value) {
     fx_sync_lock_state();
 
-    if (g_video_owns_ram.load(std::memory_order_acquire)) {
+    if (fx_sync_video_owned(std::memory_order_acquire)) {
         fx_sync_unlock_state();
         return true;
     }
 
-    if (g_core1_owns_fx.load(std::memory_order_relaxed)) {
+    if (fx_sync_core1_owned(std::memory_order_relaxed)) {
         // Queue every register write while core 1 owns state_. SuperFx::cpu_write()
         // applies the architectural running-state restrictions when the command
         // reaches the instruction boundary. This avoids making that decision
@@ -372,59 +403,59 @@ bool __not_in_flash_func(fx_sync_cpu_write)(uint16_t addr, uint8_t value) {
     fx_sync_publish_state();
 
     if (g_fx->running())
-        g_core1_owns_fx.store(true, std::memory_order_release);
+        g_owner.fetch_or(FX_OWNER_CORE1, std::memory_order_release);
 
     fx_sync_unlock_state();
     return true;
 }
 
-uint8_t __not_in_flash_func(fx_sync_cpu_ram_read)(uint32_t addr) {
-    fx_sync_lock_state();
-
-    if (!g_core1_owns_fx.load(std::memory_order_relaxed)) {
-        const uint8_t value = g_fx->cpu_ram_read(addr);
-
-        fx_sync_unlock_state();
-        return value;
+bool __not_in_flash_func(fx_sync_priority_cpu_write)(uint16_t addr, uint8_t value) {
+    const uint32_t owner = g_owner.fetch_or(FX_OWNER_PRODUCER, std::memory_order_acq_rel);
+    bool accepted = true;
+    if (!(owner & FX_OWNER_VIDEO)) {
+        if (owner & FX_OWNER_CORE1) {
+            accepted = fx_sync_queue_command(FxSyncCommandType::CpuWrite, addr, value);
+        } else {
+            g_fx->cpu_write(addr, value);
+            fx_sync_publish_state();
+            if (g_fx->running())
+                g_owner.fetch_or(FX_OWNER_CORE1, std::memory_order_release);
+        }
     }
+    // Clear the producer bit and advance the epoch in a single RMW so Core 1
+    // cannot release stopped state based on a pre-write queue observation.
+    g_owner.fetch_add(FX_OWNER_EPOCH - FX_OWNER_PRODUCER, std::memory_order_release);
+    return accepted;
+}
 
-    fx_sync_unlock_state();
-
+uint8_t __not_in_flash_func(fx_sync_cpu_ram_read)(uint32_t addr) {
+    // The published permission and atomic backend are independent of FxState.
     if (!(g_access_snapshot.load(std::memory_order_acquire) & FX_SYNC_ACCESS_RAM))
         return 0xFF;
-
-    if (!g_backend.ram_read)
-        return 0xFF;
-
-    return g_backend.ram_read(g_backend.context, addr);
+    return g_backend.ram_read ? g_backend.ram_read(g_backend.context, addr) : 0xFF;
 }
 
 void __not_in_flash_func(fx_sync_cpu_ram_write)(uint32_t addr, uint8_t value) {
-    fx_sync_lock_state();
-
-    if (addr >= 0x10000u && g_video_owns_ram.load(std::memory_order_acquire)) {
-        fx_sync_unlock_state();
+    if (addr >= 0x10000u && fx_sync_video_owned(std::memory_order_acquire))
         return;
-    }
-
-    if (!g_core1_owns_fx.load(std::memory_order_relaxed)) {
-        g_fx->cpu_ram_write(addr, value);
-
-        fx_sync_unlock_state();
-        return;
-    }
-
-    fx_sync_unlock_state();
-
     if (!(g_access_snapshot.load(std::memory_order_acquire) & FX_SYNC_ACCESS_RAM))
         return;
-
     if (g_backend.ram_write)
         g_backend.ram_write(g_backend.context, addr, value);
 }
 
+void __not_in_flash_func(fx_sync_priority_ram_write)(uint32_t addr, uint8_t value,
+                                                    std::atomic<uint8_t>* ram) {
+    if (addr >= 0x10000u && fx_sync_video_owned(std::memory_order_acquire))
+        return;
+    if (ram)
+        ram[addr].store(value, std::memory_order_relaxed);
+    else if (g_backend.ram_write)
+        g_backend.ram_write(g_backend.context, addr, value);
+}
+
 bool __not_in_flash_func(fx_sync_rom_access_allowed)() {
-    if (g_core1_owns_fx.load(std::memory_order_acquire))
+    if (fx_sync_core1_owned(std::memory_order_acquire))
         return (g_access_snapshot.load(std::memory_order_acquire) & FX_SYNC_ACCESS_ROM) != 0;
 
     fx_sync_lock_state();
@@ -436,7 +467,7 @@ bool __not_in_flash_func(fx_sync_rom_access_allowed)() {
 }
 
 bool __not_in_flash_func(fx_sync_ram_access_allowed)() {
-    if (g_core1_owns_fx.load(std::memory_order_acquire))
+    if (fx_sync_core1_owned(std::memory_order_acquire))
         return (g_access_snapshot.load(std::memory_order_acquire) & FX_SYNC_ACCESS_RAM) != 0;
 
     fx_sync_lock_state();
@@ -466,13 +497,13 @@ uint8_t __not_in_flash_func(fx_sync_blocked_rom_value)(uint32_t addr) {
 }
 
 bool fx_sync_idle() {
-    return !g_core1_owns_fx.load(std::memory_order_acquire);
+    return !fx_sync_core1_owned(std::memory_order_acquire);
 }
 
 bool fx_sync_reset() {
     fx_sync_lock_state();
 
-    if (g_core1_owns_fx.load(std::memory_order_relaxed)) {
+    if (fx_sync_core1_owned(std::memory_order_relaxed)) {
         const bool queued = fx_sync_queue_command(FxSyncCommandType::Reset);
 
         if (queued) {
@@ -502,7 +533,7 @@ bool fx_sync_sd_begin() {
         fx_backend_sd_safe(g_backend);
 #endif
     if (safe) {
-        g_core1_owns_fx.store(true, std::memory_order_release);
+        g_owner.fetch_or(FX_OWNER_CORE1, std::memory_order_release);
         fx_sync_publish_state();
     }
     fx_sync_unlock_state();
@@ -510,14 +541,12 @@ bool fx_sync_sd_begin() {
 }
 
 uint8_t __not_in_flash_func(fx_sync_sd_cpu_read)(uint16_t addr) {
-    fx_sync_lock_state();
-    const uint8_t value = g_fx->cpu_read(addr);
-    fx_sync_unlock_state();
-    return value;
+    // Core 1 cannot drain writes until Core 0 retires these SD IRQ roots.
+    return g_fx->cpu_read(addr);
 }
 
 bool __not_in_flash_func(fx_sync_sd_cpu_write)(uint16_t addr, uint8_t value) {
-    if (g_video_owns_ram.load(std::memory_order_acquire)) return true;
+    if (fx_sync_video_owned(std::memory_order_acquire)) return true;
     const bool queued = fx_sync_queue_command(FxSyncCommandType::CpuWrite, addr, value);
     const uint32_t used = (g_command_write.load(std::memory_order_acquire) -
                           g_command_read.load(std::memory_order_acquire)) & FX_SYNC_COMMAND_MASK;
@@ -531,7 +560,7 @@ uint8_t __not_in_flash_func(fx_sync_sd_ram_read)(uint32_t addr) {
 }
 
 void __not_in_flash_func(fx_sync_sd_ram_write)(uint32_t addr, uint8_t value) {
-    if (addr >= 0x10000u && g_video_owns_ram.load(std::memory_order_acquire)) return;
+    if (addr >= 0x10000u && fx_sync_video_owned(std::memory_order_acquire)) return;
     if (g_backend.ram_write)
         g_backend.ram_write(g_backend.context, addr, value);
 }
@@ -572,15 +601,21 @@ void fx_sync_sd_drain_writes() {
 
 bool fx_sync_video_acquire() {
     fx_sync_lock_state();
-    const bool available = g_fx && g_fx->config().chip == FxChip::FX3 && !g_fx->running() &&
-        !g_core1_owns_fx.load(std::memory_order_relaxed) &&
-        !g_video_owns_ram.load(std::memory_order_relaxed) &&
-        g_command_read.load(std::memory_order_acquire) == g_command_write.load(std::memory_order_acquire);
-    if (available) g_video_owns_ram.store(true, std::memory_order_release);
+    uint32_t owner = g_owner.load(std::memory_order_acquire);
+    // Reserve the state before examining it; a native write needs no gate.
+    bool available = g_fx && g_fx->config().chip == FxChip::FX3 &&
+        !(owner & (FX_OWNER_CORE1 | FX_OWNER_PRODUCER | FX_OWNER_VIDEO)) &&
+        g_owner.compare_exchange_strong(owner, owner | FX_OWNER_VIDEO,
+                                        std::memory_order_acq_rel, std::memory_order_relaxed);
+    if (available && (g_fx->running() ||
+        g_command_read.load(std::memory_order_acquire) != g_command_write.load(std::memory_order_acquire))) {
+        g_owner.fetch_and(~FX_OWNER_VIDEO, std::memory_order_release);
+        available = false;
+    }
     fx_sync_unlock_state();
     return available;
 }
 
 void fx_sync_video_release() {
-    g_video_owns_ram.store(false, std::memory_order_release);
+    g_owner.fetch_and(~FX_OWNER_VIDEO, std::memory_order_release);
 }

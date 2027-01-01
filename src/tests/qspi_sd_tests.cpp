@@ -94,6 +94,7 @@ void write(uint8_t bank, uint16_t addr, uint8_t value) {
 uint8_t read(uint8_t bank, uint16_t addr) {
     sdk_test::set_gpio_mask(SNES_ADDR_MASK,
         snes_address_to_gpio((static_cast<uint32_t>(bank) << 16) | addr));
+    sdk_test::set_gpio_level(SNES_I_SRAM_SEL_N_PIN, bank != 0x70 && bank != 0x71);
     sdk_test::set_pio_interrupt(2, 0);
     sdk_test::trigger_irq(sdk_test::pio_irq_num(2));
     return snes_unpack_data_raw(static_cast<uint8_t>((sdk_test::pio[2].tx[0] >> 1) & 0xFFu));

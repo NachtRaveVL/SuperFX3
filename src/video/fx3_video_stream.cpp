@@ -17,8 +17,8 @@ enum class PageState : uint8_t { Free, Building, Ready, Active };
 /// Video page metadata; pixel data resides in existing shared RAM.
 struct Page {
     std::atomic<PageState> state {PageState::Free};
-    uint32_t pts = 0, duration = 0, number = 0;
-    uint16_t tiles = 0, bytes = 0;
+    std::atomic<uint32_t> pts {0}, duration {0}, number {0}, epoch {0};
+    std::atomic<uint16_t> tiles {0}, bytes {0};
 } g_pages[2];
 Fx3AudioSource g_source {};
 std::atomic<uint8_t>* g_ram = nullptr;
@@ -49,7 +49,8 @@ uint8_t __not_in_flash_func(offered)() {
     uint8_t result = fx3_video::NO_PAGE;
     for (uint8_t i = 0; i < 2; ++i)
         if (g_pages[i].state.load(std::memory_order_acquire) == PageState::Ready &&
-            (result == fx3_video::NO_PAGE || g_pages[i].number < g_pages[result].number))
+            (result == fx3_video::NO_PAGE || g_pages[i].number.load(std::memory_order_relaxed) <
+             g_pages[result].number.load(std::memory_order_relaxed)))
             result = i;
     return result;
 }
@@ -136,23 +137,23 @@ bool header() {
         g_status.store(static_cast<uint8_t>(Fx3VideoStatus::Streaming), std::memory_order_release);
     } else {
         Page& page = g_pages[g_building];
-        page.pts = le32(g_header);
-        page.tiles = le16(g_header + 4);
+        page.pts.store(le32(g_header), std::memory_order_relaxed);
+        page.tiles.store(le16(g_header + 4), std::memory_order_relaxed);
         g_codec = g_header[6];
         g_stored = le32(g_header + 8);
         g_decoded = le32(g_header + 12);
         g_expected_crc = le32(g_header + 16);
-        page.duration = le32(g_header + 20);
-        if (!page.tiles || page.tiles > fx3_video::MAX_TILES || g_codec > 1 || g_header[7] ||
-            g_decoded != page.tiles * 32u + fx3_video::MAP_SIZE + fx3_video::PALETTE_SIZE ||
+        page.duration.store(le32(g_header + 20), std::memory_order_relaxed);
+        if (!page.tiles.load(std::memory_order_relaxed) || page.tiles.load(std::memory_order_relaxed) > fx3_video::MAX_TILES || g_codec > 1 || g_header[7] ||
+            g_decoded != page.tiles.load(std::memory_order_relaxed) * 32u + fx3_video::MAP_SIZE + fx3_video::PALETTE_SIZE ||
             !g_stored || g_stored > fx3_video::PAGE_SIZE * 2u ||
-            (!g_codec && g_stored != g_decoded) || !page.duration ||
-            page.pts != g_previous_end || page.pts >= g_duration.load(std::memory_order_acquire) ||
-            page.duration > g_duration.load(std::memory_order_acquire) - page.pts) {
+            (!g_codec && g_stored != g_decoded) || !page.duration.load(std::memory_order_relaxed) ||
+            page.pts.load(std::memory_order_relaxed) != g_previous_end || page.pts.load(std::memory_order_relaxed) >= g_duration.load(std::memory_order_acquire) ||
+            page.duration.load(std::memory_order_relaxed) > g_duration.load(std::memory_order_acquire) - page.pts.load(std::memory_order_relaxed)) {
             fail(Fx3VideoError::InvalidFormat); return false;
         }
-        page.bytes = static_cast<uint16_t>(g_decoded);
-        page.number = g_frames;
+        page.bytes.store(static_cast<uint16_t>(g_decoded), std::memory_order_relaxed);
+        page.number.store(g_frames, std::memory_order_relaxed);
         g_written = g_run = 0;
         g_crc = UINT32_MAX;
         g_need_repeat = false;
@@ -163,10 +164,10 @@ bool validate_frame() {
     // Reject map entries outside this frame's tile set and non-BG1 palette bits.
     const Page& page = g_pages[g_building];
     const uint32_t base = fx3_video::RAM_OFFSET + g_building * fx3_video::PAGE_SIZE;
-    for (uint32_t i = page.tiles * 32u; i < g_decoded - 32u; i += 2) {
+    for (uint32_t i = page.tiles.load(std::memory_order_relaxed) * 32u; i < g_decoded - 32u; i += 2) {
         const uint16_t entry = static_cast<uint16_t>(g_ram[base + i].load(std::memory_order_relaxed) |
             (static_cast<uint16_t>(g_ram[base + i + 1u].load(std::memory_order_relaxed)) << 8));
-        if ((entry & 0x3FFu) >= page.tiles || (entry & 0x3C00u)) return false;
+        if ((entry & 0x3FFu) >= page.tiles.load(std::memory_order_relaxed) || (entry & 0x3C00u)) return false;
     }
     for (uint32_t i = g_decoded - 31u; i < g_decoded; i += 2)
         if (g_ram[base + i].load(std::memory_order_relaxed) & 0x80u) return false;
@@ -202,6 +203,7 @@ void fx3_video_task() {
         for (uint8_t i = 0; i < 2; ++i)
             if (g_pages[i].state.load(std::memory_order_acquire) == PageState::Free) {
                 g_pages[i].state.store(PageState::Building, std::memory_order_release);
+                g_pages[i].epoch.fetch_add(1, std::memory_order_relaxed);
                 g_building = i; break;
             }
         critical_section_exit(&g_gate);
@@ -255,7 +257,7 @@ void fx3_video_task() {
     if ((g_crc ^ UINT32_MAX) != g_expected_crc) { fail(Fx3VideoError::BadCrc); return; }
     if (!validate_frame()) { fail(Fx3VideoError::InvalidFormat); return; }
     const Page& page = g_pages[g_building];
-    g_previous_end = page.pts + page.duration;
+    g_previous_end = page.pts.load(std::memory_order_relaxed) + page.duration.load(std::memory_order_relaxed);
     g_pages[g_building].state.store(PageState::Ready, std::memory_order_release);
     g_building = fx3_video::NO_PAGE;
     if (++g_frames == g_frame_count.load(std::memory_order_acquire)) {
@@ -296,7 +298,6 @@ uint8_t __not_in_flash_func(fx3_video_host_read)(uint16_t address) {
             g_duration.load(std::memory_order_acquire) : g_frame_count.load(std::memory_order_acquire);
         return static_cast<uint8_t>(value >> ((offset & 3u) * 8u));
     }
-    critical_section_enter_blocking(&g_gate);
     const uint8_t active = g_active.load(std::memory_order_acquire);
     const uint8_t ready = offered();
     const uint8_t selected = active < 2 ? active : ready;
@@ -305,17 +306,24 @@ uint8_t __not_in_flash_func(fx3_video_host_read)(uint16_t address) {
     else if (offset == fx3_video::ActivePage) result = active;
     else if (selected < 2) {
         const Page& page = g_pages[selected];
+        const uint32_t epoch = page.epoch.load(std::memory_order_acquire);
+        const PageState state = page.state.load(std::memory_order_acquire);
+        if (state != PageState::Active && state != PageState::Ready)
+            return 0xFF;
         if (offset >= fx3_video::Pts && offset < fx3_video::TileBytes)
-            result = static_cast<uint8_t>(page.pts >> ((offset & 3u) * 8u));
+            result = static_cast<uint8_t>(page.pts.load(std::memory_order_relaxed) >> ((offset & 3u) * 8u));
         else if (offset >= fx3_video::FrameDuration && offset < fx3_video::FrameDuration + 4)
-            result = static_cast<uint8_t>(page.duration >> ((offset & 3u) * 8u));
+            result = static_cast<uint8_t>(page.duration.load(std::memory_order_relaxed) >> ((offset & 3u) * 8u));
         else if (offset >= fx3_video::TileBytes && offset < fx3_video::Duration) {
             const uint16_t value = offset < fx3_video::FrameBytes ?
-                static_cast<uint16_t>(page.tiles * 32u) : page.bytes;
+                static_cast<uint16_t>(page.tiles.load(std::memory_order_relaxed) * 32u) :
+                page.bytes.load(std::memory_order_relaxed);
             result = static_cast<uint8_t>(value >> ((offset & 1u) * 8u));
         }
+        if (page.state.load(std::memory_order_acquire) != state ||
+            page.epoch.load(std::memory_order_relaxed) != epoch)
+            return 0xFF;
     }
-    critical_section_exit(&g_gate);
     return result;
 }
 void __not_in_flash_func(fx3_video_host_write)(uint16_t address, uint8_t value) {
